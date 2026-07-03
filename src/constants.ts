@@ -5,6 +5,14 @@ export const FIREWORKS_API_KEY_ENV_KEY = "FIREWORKS_API_KEY";
 export const OPENAI_API_KEY_ENV_KEY = "OPENAI_API_KEY";
 export const ANTHROPIC_API_KEY_ENV_KEY = "ANTHROPIC_API_KEY";
 export const OPENROUTER_API_KEY_ENV_KEY = "OPENROUTER_API_KEY";
+export const OPENAI_COMPATIBLE_API_KEY_ENV_KEY = "OPENAI_COMPATIBLE_API_KEY";
+export const OPENAI_COMPATIBLE_BASE_URL_ENV_KEY = "OPENAI_COMPATIBLE_BASE_URL";
+export const ANTHROPIC_COMPATIBLE_API_KEY_ENV_KEY =
+  "ANTHROPIC_COMPATIBLE_API_KEY";
+export const ANTHROPIC_COMPATIBLE_BASE_URL_ENV_KEY =
+  "ANTHROPIC_COMPATIBLE_BASE_URL";
+export const GOOGLE_COMPATIBLE_API_KEY_ENV_KEY = "GOOGLE_COMPATIBLE_API_KEY";
+export const GOOGLE_COMPATIBLE_BASE_URL_ENV_KEY = "GOOGLE_COMPATIBLE_BASE_URL";
 export const OPENWIKI_PROVIDER_ENV_KEY = "OPENWIKI_PROVIDER";
 export const OPENWIKI_MODEL_ID_ENV_KEY = "OPENWIKI_MODEL_ID";
 export const DEFAULT_PROVIDER = "openrouter";
@@ -12,9 +20,12 @@ export const OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1";
 
 export type OpenWikiProvider =
   | "anthropic"
+  | "anthropic-compatible"
   | "baseten"
   | "fireworks"
+  | "google-compatible"
   | "openai"
+  | "openai-compatible"
   | "openrouter";
 
 export type SelectableOpenWikiProvider = OpenWikiProvider;
@@ -27,6 +38,8 @@ export type ProviderModelOption = {
 type ProviderConfig = {
   apiKeyEnvKey: string;
   baseURL?: string;
+  baseUrlEnvKey?: string;
+  baseUrlHint?: string;
   label: string;
   modelOptions: ProviderModelOption[];
 };
@@ -37,6 +50,9 @@ export const SELECTABLE_OPENWIKI_PROVIDERS = [
   "fireworks",
   "openai",
   "anthropic",
+  "openai-compatible",
+  "anthropic-compatible",
+  "google-compatible",
 ] as const satisfies readonly SelectableOpenWikiProvider[];
 
 export const PROVIDER_CONFIGS: Record<OpenWikiProvider, ProviderConfig> = {
@@ -92,6 +108,27 @@ export const PROVIDER_CONFIGS: Record<OpenWikiProvider, ProviderConfig> = {
       { id: "openai/gpt-5.5", label: "GPT 5.5" },
     ],
   },
+  "openai-compatible": {
+    apiKeyEnvKey: OPENAI_COMPATIBLE_API_KEY_ENV_KEY,
+    baseUrlEnvKey: OPENAI_COMPATIBLE_BASE_URL_ENV_KEY,
+    baseUrlHint: "https://api.example.com/v1",
+    label: "OpenAI Compatible",
+    modelOptions: [],
+  },
+  "anthropic-compatible": {
+    apiKeyEnvKey: ANTHROPIC_COMPATIBLE_API_KEY_ENV_KEY,
+    baseUrlEnvKey: ANTHROPIC_COMPATIBLE_BASE_URL_ENV_KEY,
+    baseUrlHint: "https://api.example.com",
+    label: "Anthropic Compatible",
+    modelOptions: [],
+  },
+  "google-compatible": {
+    apiKeyEnvKey: GOOGLE_COMPATIBLE_API_KEY_ENV_KEY,
+    baseUrlEnvKey: GOOGLE_COMPATIBLE_BASE_URL_ENV_KEY,
+    baseUrlHint: "https://generativelanguage.googleapis.com",
+    label: "Google Compatible",
+    modelOptions: [],
+  },
 };
 
 export const DEFAULT_MODEL_ID =
@@ -124,8 +161,20 @@ export function getProviderModelOptions(
   return getProviderConfig(provider).modelOptions;
 }
 
-export function getDefaultModelId(provider: OpenWikiProvider): string {
-  return getProviderModelOptions(provider)[0]?.id ?? DEFAULT_MODEL_ID;
+export function getDefaultModelId(provider: OpenWikiProvider): string | null {
+  return getProviderModelOptions(provider)[0]?.id ?? null;
+}
+
+export function getProviderBaseUrlEnvKey(
+  provider: OpenWikiProvider,
+): string | null {
+  return getProviderConfig(provider).baseUrlEnvKey ?? null;
+}
+
+export function getProviderBaseUrlHint(
+  provider: OpenWikiProvider,
+): string | null {
+  return getProviderConfig(provider).baseUrlHint ?? null;
 }
 
 export function normalizeProvider(
@@ -155,6 +204,53 @@ export function resolveConfiguredProvider(
 
 export function normalizeModelId(value: string): string {
   return value.trim();
+}
+
+export function normalizeBaseUrl(value: string): string {
+  return value.trim().replace(/\/+$/u, "");
+}
+
+export function isValidBaseUrl(value: string): boolean {
+  const normalized = normalizeBaseUrl(value);
+
+  try {
+    const url = new URL(normalized);
+    return (
+      (url.protocol === "http:" || url.protocol === "https:") &&
+      url.host.length > 0
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function getConfiguredBaseUrl(
+  provider: OpenWikiProvider,
+  env: NodeJS.ProcessEnv = process.env,
+): string | null {
+  const envKey = getProviderBaseUrlEnvKey(provider);
+  if (envKey === null) {
+    return null;
+  }
+
+  const value = env[envKey];
+  if (!value || !isValidBaseUrl(value)) {
+    return null;
+  }
+
+  return normalizeBaseUrl(value);
+}
+
+export function getConfiguredModelId(
+  env: NodeJS.ProcessEnv = process.env,
+): string | null {
+  const value = env[OPENWIKI_MODEL_ID_ENV_KEY];
+  if (value === undefined) {
+    return null;
+  }
+
+  const modelId = normalizeModelId(value);
+  return modelId.length > 0 ? modelId : null;
 }
 
 export function isValidModelId(value: string): boolean {

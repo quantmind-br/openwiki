@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { chmod, mkdir } from "node:fs/promises";
 import path from "node:path";
 import { ChatAnthropic } from "@langchain/anthropic";
+import { ChatGoogleGenerativeAI } from "@langchain/google-genai";
 import { SqliteSaver } from "@langchain/langgraph-checkpoint-sqlite";
 import { ChatOpenAI } from "@langchain/openai";
 import { ChatOpenRouter } from "@langchain/openrouter";
@@ -16,15 +17,24 @@ import type {
 } from "./types.js";
 import {
   ANTHROPIC_API_KEY_ENV_KEY,
+  ANTHROPIC_COMPATIBLE_API_KEY_ENV_KEY,
+  ANTHROPIC_COMPATIBLE_BASE_URL_ENV_KEY,
   BASETEN_API_KEY_ENV_KEY,
   FIREWORKS_API_KEY_ENV_KEY,
+  getConfiguredBaseUrl,
+  getConfiguredModelId,
   getDefaultModelId,
   getProviderApiKeyEnvKey,
   getProviderConfig,
   getProviderLabel,
+  getProviderBaseUrlEnvKey,
   isValidModelId,
   normalizeModelId,
+  GOOGLE_COMPATIBLE_API_KEY_ENV_KEY,
+  GOOGLE_COMPATIBLE_BASE_URL_ENV_KEY,
   OPENAI_API_KEY_ENV_KEY,
+  OPENAI_COMPATIBLE_API_KEY_ENV_KEY,
+  OPENAI_COMPATIBLE_BASE_URL_ENV_KEY,
   OPENROUTER_API_KEY_ENV_KEY,
   OPENROUTER_BASE_URL,
   OPENROUTER_FALLBACK_MODEL_IDS,
@@ -59,13 +69,12 @@ export async function runOpenWikiAgent(
   const provider = resolveConfiguredProvider();
   const providerConfig = getProviderConfig(provider);
   emitDebug(options, `provider=${provider}`);
-  if (providerConfig.baseURL) {
-    emitDebug(
-      options,
-      `provider.baseUrl=${JSON.stringify(providerConfig.baseURL)}`,
-    );
+  const resolvedBaseUrl =
+    getConfiguredBaseUrl(provider) ?? providerConfig.baseURL;
+  if (resolvedBaseUrl) {
+    emitDebug(options, `provider.baseUrl=${JSON.stringify(resolvedBaseUrl)}`);
   }
-  ensureProviderKey(provider);
+  ensureProviderCredentials(provider);
   emitDebug(options, `credentials=${provider} key present`);
   const modelId = resolveModelId(options, provider);
   emitDebug(options, `model=${modelId}`);
@@ -348,12 +357,19 @@ function isFileNotFoundError(error: unknown): boolean {
   );
 }
 
-function ensureProviderKey(provider: OpenWikiProvider): void {
+function ensureProviderCredentials(provider: OpenWikiProvider): void {
   const apiKeyEnvKey = getProviderApiKeyEnvKey(provider);
 
   if (!process.env[apiKeyEnvKey]) {
     throw new Error(
       `${apiKeyEnvKey} is required to run OpenWiki with ${getProviderLabel(provider)}.`,
+    );
+  }
+
+  const baseUrlEnvKey = getProviderBaseUrlEnvKey(provider);
+  if (baseUrlEnvKey !== null && getConfiguredBaseUrl(provider) === null) {
+    throw new Error(
+      `${baseUrlEnvKey} must be set to a valid http(s) URL to run OpenWiki with ${getProviderLabel(provider)}.`,
     );
   }
 }
@@ -363,9 +379,13 @@ function resolveModelId(
   provider: OpenWikiProvider,
 ): string {
   const rawModelId =
-    options.modelId ??
-    process.env[OPENWIKI_MODEL_ID_ENV_KEY] ??
-    getDefaultModelId(provider);
+    options.modelId ?? getConfiguredModelId() ?? getDefaultModelId(provider);
+  if (rawModelId === null) {
+    throw new Error(
+      `No model configured for ${getProviderLabel(provider)}. Set ${OPENWIKI_MODEL_ID_ENV_KEY} or choose one with /model.`,
+    );
+  }
+
   const modelId = normalizeModelId(rawModelId);
 
   if (!isValidModelId(modelId)) {
@@ -378,9 +398,18 @@ function resolveModelId(
 }
 
 async function createModel(provider: OpenWikiProvider, modelId: string) {
-  if (provider === "anthropic") {
+  if (provider === "anthropic" || provider === "anthropic-compatible") {
     return new ChatAnthropic(modelId, {
       apiKey: process.env[getProviderApiKeyEnvKey(provider)],
+      anthropicApiUrl: getConfiguredBaseUrl(provider) ?? undefined,
+    });
+  }
+
+  if (provider === "google-compatible") {
+    return new ChatGoogleGenerativeAI({
+      apiKey: process.env[getProviderApiKeyEnvKey(provider)],
+      baseUrl: getConfiguredBaseUrl(provider) ?? undefined,
+      model: modelId,
     });
   }
 
@@ -398,12 +427,13 @@ async function createModel(provider: OpenWikiProvider, modelId: string) {
   }
 
   const providerConfig = getProviderConfig(provider);
+  const baseURL = getConfiguredBaseUrl(provider) ?? providerConfig.baseURL;
 
   return new ChatOpenAI({
     apiKey: process.env[getProviderApiKeyEnvKey(provider)],
-    configuration: providerConfig.baseURL
+    configuration: baseURL
       ? {
-          baseURL: providerConfig.baseURL,
+          baseURL,
         }
       : undefined,
     model: modelId,
@@ -1264,6 +1294,12 @@ function formatEnvironmentDebug(): string {
     OPENAI_API_KEY_ENV_KEY,
     ANTHROPIC_API_KEY_ENV_KEY,
     OPENROUTER_API_KEY_ENV_KEY,
+    OPENAI_COMPATIBLE_API_KEY_ENV_KEY,
+    OPENAI_COMPATIBLE_BASE_URL_ENV_KEY,
+    ANTHROPIC_COMPATIBLE_API_KEY_ENV_KEY,
+    ANTHROPIC_COMPATIBLE_BASE_URL_ENV_KEY,
+    GOOGLE_COMPATIBLE_API_KEY_ENV_KEY,
+    GOOGLE_COMPATIBLE_BASE_URL_ENV_KEY,
     OPENWIKI_MODEL_ID_ENV_KEY,
     "LANGCHAIN_TRACING_V2",
     "LANGCHAIN_PROJECT",
@@ -1281,6 +1317,10 @@ function formatDebugValue(key: string, value: string | undefined): string {
   }
 
   if (key === "LANGCHAIN_ENDPOINT") {
+    return formatUrlDebugValue(value);
+  }
+
+  if (key.endsWith("_BASE_URL")) {
     return formatUrlDebugValue(value);
   }
 
