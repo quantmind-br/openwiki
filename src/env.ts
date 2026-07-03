@@ -3,11 +3,18 @@ import os from "node:os";
 import path from "node:path";
 import {
   ANTHROPIC_API_KEY_ENV_KEY,
+  ANTHROPIC_COMPATIBLE_API_KEY_ENV_KEY,
+  ANTHROPIC_COMPATIBLE_BASE_URL_ENV_KEY,
   BASETEN_API_KEY_ENV_KEY,
   FIREWORKS_API_KEY_ENV_KEY,
+  GOOGLE_COMPATIBLE_API_KEY_ENV_KEY,
+  GOOGLE_COMPATIBLE_BASE_URL_ENV_KEY,
+  isValidBaseUrl,
   isValidModelId,
   normalizeProvider,
   OPENAI_API_KEY_ENV_KEY,
+  OPENAI_COMPATIBLE_API_KEY_ENV_KEY,
+  OPENAI_COMPATIBLE_BASE_URL_ENV_KEY,
   OPENROUTER_API_KEY_ENV_KEY,
   OPENWIKI_MODEL_ID_ENV_KEY,
   OPENWIKI_PROVIDER_ENV_KEY,
@@ -36,6 +43,12 @@ const managedEnvKeys = [
   OPENAI_API_KEY_ENV_KEY,
   ANTHROPIC_API_KEY_ENV_KEY,
   OPENROUTER_API_KEY_ENV_KEY,
+  OPENAI_COMPATIBLE_API_KEY_ENV_KEY,
+  OPENAI_COMPATIBLE_BASE_URL_ENV_KEY,
+  ANTHROPIC_COMPATIBLE_API_KEY_ENV_KEY,
+  ANTHROPIC_COMPATIBLE_BASE_URL_ENV_KEY,
+  GOOGLE_COMPATIBLE_API_KEY_ENV_KEY,
+  GOOGLE_COMPATIBLE_BASE_URL_ENV_KEY,
   OPENWIKI_PROVIDER_ENV_KEY,
   OPENWIKI_MODEL_ID_ENV_KEY,
   "LANGSMITH_API_KEY",
@@ -48,6 +61,12 @@ const deprecatedEnvKeys = [
   "OPENAI_ORG_ID",
   "OPENAI_PROJECT",
 ];
+
+const baseUrlEnvKeys: Record<string, true> = {
+  [OPENAI_COMPATIBLE_BASE_URL_ENV_KEY]: true,
+  [ANTHROPIC_COMPATIBLE_BASE_URL_ENV_KEY]: true,
+  [GOOGLE_COMPATIBLE_BASE_URL_ENV_KEY]: true,
+};
 
 export async function loadOpenWikiEnv(): Promise<EnvMap> {
   const env = await readOpenWikiEnv();
@@ -77,6 +96,12 @@ export async function getCredentialDiagnostics(): Promise<
     createCredentialDiagnostic(OPENAI_API_KEY_ENV_KEY, fileEnv),
     createCredentialDiagnostic(ANTHROPIC_API_KEY_ENV_KEY, fileEnv),
     createCredentialDiagnostic(OPENROUTER_API_KEY_ENV_KEY, fileEnv),
+    createCredentialDiagnostic(OPENAI_COMPATIBLE_API_KEY_ENV_KEY, fileEnv),
+    createCredentialDiagnostic(OPENAI_COMPATIBLE_BASE_URL_ENV_KEY, fileEnv),
+    createCredentialDiagnostic(ANTHROPIC_COMPATIBLE_API_KEY_ENV_KEY, fileEnv),
+    createCredentialDiagnostic(ANTHROPIC_COMPATIBLE_BASE_URL_ENV_KEY, fileEnv),
+    createCredentialDiagnostic(GOOGLE_COMPATIBLE_API_KEY_ENV_KEY, fileEnv),
+    createCredentialDiagnostic(GOOGLE_COMPATIBLE_BASE_URL_ENV_KEY, fileEnv),
     createCredentialDiagnostic(OPENWIKI_MODEL_ID_ENV_KEY, fileEnv),
     createCredentialDiagnostic("LANGSMITH_API_KEY", fileEnv),
   ];
@@ -134,7 +159,9 @@ function createCredentialDiagnostic(
     source,
     length: value.length,
     preview:
-      key === OPENWIKI_MODEL_ID_ENV_KEY || key === OPENWIKI_PROVIDER_ENV_KEY
+      key === OPENWIKI_MODEL_ID_ENV_KEY ||
+      key === OPENWIKI_PROVIDER_ENV_KEY ||
+      baseUrlEnvKeys[key] === true
         ? JSON.stringify(value)
         : createCredentialPreview(value),
     warnings:
@@ -142,7 +169,9 @@ function createCredentialDiagnostic(
         ? getModelWarnings(value)
         : key === OPENWIKI_PROVIDER_ENV_KEY
           ? getProviderWarnings(value)
-          : getCredentialWarnings(value),
+          : baseUrlEnvKeys[key] === true
+            ? getBaseUrlWarnings(value)
+            : getCredentialWarnings(value),
   };
 }
 
@@ -197,6 +226,10 @@ function getCredentialWarnings(value: string): string[] {
 
 function getModelWarnings(value: string): string[] {
   return isValidModelId(value) ? [] : ["invalid model ID"];
+}
+
+function getBaseUrlWarnings(value: string): string[] {
+  return isValidBaseUrl(value) ? [] : ["invalid base URL"];
 }
 
 function getProviderWarnings(value: string): string[] {

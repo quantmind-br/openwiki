@@ -29,14 +29,20 @@ import {
   ANTHROPIC_API_KEY_ENV_KEY,
   BASETEN_API_KEY_ENV_KEY,
   FIREWORKS_API_KEY_ENV_KEY,
+  getConfiguredBaseUrl,
+  getConfiguredModelId,
   getDefaultModelId,
   getProviderApiKeyEnvKey,
+  getProviderBaseUrlEnvKey,
   getProviderLabel,
   getProviderModelOptions,
   isValidModelId,
   normalizeModelId,
   normalizeProvider,
+  OPENAI_COMPATIBLE_API_KEY_ENV_KEY,
   OPENAI_API_KEY_ENV_KEY,
+  ANTHROPIC_COMPATIBLE_API_KEY_ENV_KEY,
+  GOOGLE_COMPATIBLE_API_KEY_ENV_KEY,
   OPENWIKI_PROVIDER_ENV_KEY,
   OPENWIKI_MODEL_ID_ENV_KEY,
   OPENROUTER_API_KEY_ENV_KEY,
@@ -204,7 +210,7 @@ function App({ command }: AppProps) {
 
     await saveOpenWikiEnv({
       [OPENWIKI_PROVIDER_ENV_KEY]: provider,
-      [OPENWIKI_MODEL_ID_ENV_KEY]: modelId,
+      [OPENWIKI_MODEL_ID_ENV_KEY]: modelId ?? "",
     });
     setSessionProvider(provider);
     setSessionModelId(modelId);
@@ -245,6 +251,19 @@ function App({ command }: AppProps) {
       setRunState({
         status: "error",
         message: `${apiKeyEnvKey} is required. Run openwiki in an interactive terminal to save credentials.`,
+      });
+      return;
+    }
+
+    const baseUrlEnvKey = getProviderBaseUrlEnvKey(sessionProvider);
+    if (
+      baseUrlEnvKey !== null &&
+      getConfiguredBaseUrl(sessionProvider) === null &&
+      !process.stdin.isTTY
+    ) {
+      setRunState({
+        status: "error",
+        message: `${baseUrlEnvKey} is required. Run openwiki in an interactive terminal to save credentials.`,
       });
       return;
     }
@@ -443,6 +462,7 @@ function App({ command }: AppProps) {
           subtitle="Credential setup"
         />
         {runState.result.savedApiKey ||
+        runState.result.savedBaseUrl ||
         runState.result.savedProvider ||
         runState.result.savedModelId ||
         runState.result.savedLangSmithKey ? (
@@ -630,7 +650,7 @@ function DryRunView({
           label="Model"
           value={
             modelId ??
-            `saved setting or ${getDefaultModelId(resolveConfiguredProvider())}`
+            `saved setting or ${getDefaultModelId(resolveConfiguredProvider()) ?? "unset"}`
           }
         />
         <StatusLine tone="muted" label="Agent" value="not invoked" />
@@ -712,8 +732,9 @@ function Header({
   const terminalColumns = process.stdout.columns ?? 80;
   const displayModelId = sanitizeHeaderValue(
     modelId ??
-      process.env[OPENWIKI_MODEL_ID_ENV_KEY] ??
-      getDefaultModelId(resolveConfiguredProvider()),
+      getConfiguredModelId() ??
+      getDefaultModelId(resolveConfiguredProvider()) ??
+      "not set",
     Math.max(8, terminalColumns - 12),
   );
   const displayProvider = getProviderLabel(resolveConfiguredProvider());
@@ -1506,7 +1527,7 @@ function ChatInput({
 
     if (provider === null) {
       setError(
-        "Enter a valid provider: openrouter, baseten, fireworks, openai, or anthropic.",
+        `Enter a valid provider: ${SELECTABLE_OPENWIKI_PROVIDERS.join(", ")}.`,
       );
       return;
     }
@@ -1518,10 +1539,11 @@ function ChatInput({
     try {
       await onProviderSelect(provider);
       resetInput();
+      const defaultModelId = getDefaultModelId(provider);
       setNotice(
-        `Provider switched to ${getProviderLabel(provider)} with model ${getDefaultModelId(
-          provider,
-        )}. Ensure ${getProviderApiKeyEnvKey(provider)} is set.`,
+        defaultModelId === null
+          ? `Provider switched to ${getProviderLabel(provider)}. Choose a model with /model <model-id>. Ensure ${getProviderApiKeyEnvKey(provider)} and ${getProviderBaseUrlEnvKey(provider)} are set (setup prompts on the next run).`
+          : `Provider switched to ${getProviderLabel(provider)} with model ${defaultModelId}. Ensure ${getProviderApiKeyEnvKey(provider)} is set.`,
       );
     } catch (saveError) {
       setError(
@@ -1714,7 +1736,9 @@ function SlashMenu({
             description={
               provider === currentProvider
                 ? "current"
-                : `default model ${getDefaultModelId(provider)}`
+                : getDefaultModelId(provider) === null
+                  ? "custom base URL, API key, and model"
+                  : `default model ${getDefaultModelId(provider)}`
             }
             isSelected={index === menuState.selectedIndex}
             key={provider}
@@ -2587,9 +2611,10 @@ function shouldShowCredentialDiagnostics(): boolean {
 
 function getDisplayModelId(modelId: string | null): string {
   return (
-    modelId ??
-    process.env[OPENWIKI_MODEL_ID_ENV_KEY] ??
-    getDefaultModelId(resolveConfiguredProvider())
+    modelId ||
+    getConfiguredModelId() ||
+    getDefaultModelId(resolveConfiguredProvider()) ||
+    ""
   );
 }
 
@@ -2925,6 +2950,9 @@ function sanitizeDiagnosticText(value: string): string {
     OPENAI_API_KEY_ENV_KEY,
     ANTHROPIC_API_KEY_ENV_KEY,
     OPENROUTER_API_KEY_ENV_KEY,
+    OPENAI_COMPATIBLE_API_KEY_ENV_KEY,
+    ANTHROPIC_COMPATIBLE_API_KEY_ENV_KEY,
+    GOOGLE_COMPATIBLE_API_KEY_ENV_KEY,
     "LANGSMITH_API_KEY",
   ]) {
     const secret = process.env[key];
@@ -3122,11 +3150,22 @@ function resolveStartupCommand(command: CliCommand): CliCommand {
     const apiKeyEnvKey = getProviderApiKeyEnvKey(provider);
     const hasProviderKey = Boolean(process.env[apiKeyEnvKey]);
 
+    const baseUrlEnvKey = getProviderBaseUrlEnvKey(provider);
+    const hasProviderBaseUrl =
+      baseUrlEnvKey === null || getConfiguredBaseUrl(provider) !== null;
     if (!hasProviderKey) {
       return {
         kind: "error",
         exitCode: 1,
         message: `${apiKeyEnvKey} is required for non-interactive runs. Run openwiki in an interactive terminal to save credentials.`,
+      };
+    }
+
+    if (!hasProviderBaseUrl) {
+      return {
+        kind: "error",
+        exitCode: 1,
+        message: `${baseUrlEnvKey} is required for non-interactive runs. Run openwiki in an interactive terminal to save credentials.`,
       };
     }
   }

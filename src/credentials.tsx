@@ -2,12 +2,18 @@ import React, { useEffect, useState } from "react";
 import { Box, Text, useInput } from "ink";
 import {
   DEFAULT_PROVIDER,
+  getConfiguredBaseUrl,
+  getConfiguredModelId,
   getDefaultModelId,
   getProviderApiKeyEnvKey,
+  getProviderBaseUrlEnvKey,
+  getProviderBaseUrlHint,
   getProviderLabel,
   getProviderModelOptions,
   isValidModelId,
+  isValidBaseUrl,
   normalizeModelId,
+  normalizeBaseUrl,
   OPENWIKI_MODEL_ID_ENV_KEY,
   OPENWIKI_PROVIDER_ENV_KEY,
   type OpenWikiProvider,
@@ -21,6 +27,7 @@ export type InitSetupResult = {
   provider: OpenWikiProvider | null;
   savedApiKey: boolean;
   savedLangSmithKey: boolean;
+  savedBaseUrl: boolean;
   savedModelId: boolean;
   savedProvider: boolean;
 };
@@ -31,7 +38,7 @@ type InitSetupProps = {
   onError: (message: string) => void;
 };
 
-type PromptStep = "api-key" | "langsmith" | "model" | "provider";
+type PromptStep = "api-key" | "base-url" | "langsmith" | "model" | "provider";
 
 export function needsCredentialSetup(
   modelIdOverride: string | null = null,
@@ -41,9 +48,10 @@ export function needsCredentialSetup(
 
   return (
     process.env[OPENWIKI_PROVIDER_ENV_KEY] === undefined ||
+    (getProviderBaseUrlEnvKey(provider) !== null &&
+      getConfiguredBaseUrl(provider) === null) ||
     !process.env[apiKeyEnvKey] ||
-    (modelIdOverride === null &&
-      process.env[OPENWIKI_MODEL_ID_ENV_KEY] === undefined) ||
+    (modelIdOverride === null && getConfiguredModelId() === null) ||
     process.env.LANGSMITH_API_KEY === undefined
   );
 }
@@ -57,6 +65,7 @@ export function InitSetup({
   const [step, setStep] = useState<PromptStep | null>(null);
   const [provider, setProvider] = useState<OpenWikiProvider>(initialProvider);
   const [apiKey, setApiKey] = useState<string | null>(null);
+  const [baseUrl, setBaseUrl] = useState<string | null>(null);
   const [modelId, setModelId] = useState<string | null>(null);
   const [langSmithKey, setLangSmithKey] = useState<string | null>(null);
   const [input, setInput] = useState("");
@@ -67,8 +76,9 @@ export function InitSetup({
     getModelSelectionIndex(
       initialProvider,
       modelIdOverride ??
-        process.env[OPENWIKI_MODEL_ID_ENV_KEY] ??
-        getDefaultModelId(initialProvider),
+        getConfiguredModelId() ??
+        getDefaultModelId(initialProvider) ??
+        "",
     ),
   );
   const [isCustomModelInput, setIsCustomModelInput] = useState(false);
@@ -80,10 +90,10 @@ export function InitSetup({
 
     if (initialStep === null) {
       onComplete({
-        modelId:
-          modelIdOverride ?? process.env[OPENWIKI_MODEL_ID_ENV_KEY] ?? null,
+        modelId: modelIdOverride ?? getConfiguredModelId() ?? null,
         provider: initialProvider,
         savedApiKey: false,
+        savedBaseUrl: false,
         savedLangSmithKey: false,
         savedModelId: false,
         savedProvider: false,
@@ -97,8 +107,9 @@ export function InitSetup({
       getModelSelectionIndex(
         initialProvider,
         modelIdOverride ??
-          process.env[OPENWIKI_MODEL_ID_ENV_KEY] ??
-          getDefaultModelId(initialProvider),
+          getConfiguredModelId() ??
+          getDefaultModelId(initialProvider) ??
+          "",
       ),
     );
     setIsCustomModelInput(false);
@@ -180,7 +191,7 @@ export function InitSetup({
       setModelSelectionIndex(
         getModelSelectionIndex(
           selectedProvider,
-          getDefaultModelId(selectedProvider),
+          getDefaultModelId(selectedProvider) ?? "",
         ),
       );
       setIsCustomModelInput(false);
@@ -196,10 +207,40 @@ export function InitSetup({
       }
 
       await completeSetup({
+        nextBaseUrl: baseUrl,
         nextApiKey: apiKey,
         nextLangSmithKey: langSmithKey,
         nextModelId: modelId,
         nextProvider: selectedProvider,
+      });
+      return;
+    }
+
+    if (step === "base-url") {
+      const normalizedBaseUrl = normalizeBaseUrl(input);
+
+      if (!isValidBaseUrl(normalizedBaseUrl)) {
+        setError(
+          `Enter a valid http(s) URL for ${getProviderBaseUrlEnvKey(provider)}.`,
+        );
+        return;
+      }
+
+      setBaseUrl(normalizedBaseUrl);
+      setInput("");
+      const nextStep = getNextStepAfterBaseUrl(provider, modelIdOverride);
+
+      if (nextStep) {
+        setStep(nextStep);
+        return;
+      }
+
+      await completeSetup({
+        nextApiKey: apiKey,
+        nextBaseUrl: normalizedBaseUrl,
+        nextLangSmithKey: langSmithKey,
+        nextModelId: modelId,
+        nextProvider: provider,
       });
       return;
     }
@@ -222,6 +263,7 @@ export function InitSetup({
       }
 
       await completeSetup({
+        nextBaseUrl: baseUrl,
         nextApiKey: trimmedInput,
         nextLangSmithKey: langSmithKey,
         nextModelId: modelId,
@@ -259,6 +301,7 @@ export function InitSetup({
       }
 
       await completeSetup({
+        nextBaseUrl: baseUrl,
         nextApiKey: apiKey,
         nextLangSmithKey: langSmithKey,
         nextModelId: selectedModelId,
@@ -274,6 +317,7 @@ export function InitSetup({
       setInput("");
 
       await completeSetup({
+        nextBaseUrl: baseUrl,
         nextApiKey: apiKey,
         nextLangSmithKey,
         nextModelId: modelId,
@@ -284,6 +328,7 @@ export function InitSetup({
 
   type CompleteSetupOptions = {
     nextApiKey: string | null;
+    nextBaseUrl: string | null;
     nextLangSmithKey: string | null;
     nextModelId: string | null;
     nextProvider: OpenWikiProvider;
@@ -291,6 +336,7 @@ export function InitSetup({
 
   async function completeSetup({
     nextApiKey,
+    nextBaseUrl,
     nextLangSmithKey,
     nextModelId,
     nextProvider,
@@ -308,6 +354,11 @@ export function InitSetup({
 
       if (nextApiKey !== null) {
         updates[getProviderApiKeyEnvKey(nextProvider)] = nextApiKey;
+      }
+
+      const baseUrlEnvKey = getProviderBaseUrlEnvKey(nextProvider);
+      if (nextBaseUrl !== null && baseUrlEnvKey !== null) {
+        updates[baseUrlEnvKey] = nextBaseUrl;
       }
 
       if (nextModelId !== null) {
@@ -329,12 +380,10 @@ export function InitSetup({
 
       onComplete({
         modelId:
-          nextModelId ??
-          modelIdOverride ??
-          process.env[OPENWIKI_MODEL_ID_ENV_KEY] ??
-          null,
+          nextModelId ?? modelIdOverride ?? getConfiguredModelId() ?? null,
         provider: nextProvider,
         savedApiKey: nextApiKey !== null,
+        savedBaseUrl: nextBaseUrl !== null && baseUrlEnvKey !== null,
         savedLangSmithKey:
           nextLangSmithKey !== null && nextLangSmithKey.length > 0,
         savedModelId: nextModelId !== null,
@@ -367,6 +416,22 @@ export function InitSetup({
           }
           detail={getProviderSetupDetail(provider)}
         />
+        {getProviderBaseUrlEnvKey(provider) !== null ? (
+          <SetupStep
+            label="Base URL"
+            state={
+              getConfiguredBaseUrl(provider) !== null
+                ? "done"
+                : step === "base-url"
+                  ? "current"
+                  : "pending"
+            }
+            detail={
+              getConfiguredBaseUrl(provider) ??
+              `save ${getProviderBaseUrlEnvKey(provider)} to ${openWikiEnvPath}`
+            }
+          />
+        ) : null}
         <SetupStep
           label="Provider key"
           state={
@@ -385,7 +450,7 @@ export function InitSetup({
         <SetupStep
           label="Model"
           state={
-            modelIdOverride || process.env[OPENWIKI_MODEL_ID_ENV_KEY]
+            modelIdOverride || getConfiguredModelId()
               ? "done"
               : step === "model"
                 ? "current"
@@ -559,6 +624,21 @@ function Prompt({
     );
   }
 
+  if (step === "base-url") {
+    return (
+      <Box flexDirection="column">
+        <Text>Enter the {getProviderLabel(provider)} base URL.</Text>
+        <Text>
+          <Text color="gray">$</Text> {getProviderBaseUrlEnvKey(provider)}={" "}
+          <Text color="yellow">{input}</Text>
+        </Text>
+        <Text color="gray">
+          e.g. {getProviderBaseUrlHint(provider)}. Press Enter to save it.
+        </Text>
+      </Box>
+    );
+  }
+
   if (step === "model") {
     if (isCustomModelInput) {
       return (
@@ -630,14 +710,18 @@ function getInitialStep(
     return "provider";
   }
 
+  if (
+    getProviderBaseUrlEnvKey(provider) !== null &&
+    getConfiguredBaseUrl(provider) === null
+  ) {
+    return "base-url";
+  }
+
   if (!process.env[getProviderApiKeyEnvKey(provider)]) {
     return "api-key";
   }
 
-  if (
-    modelIdOverride === null &&
-    process.env[OPENWIKI_MODEL_ID_ENV_KEY] === undefined
-  ) {
+  if (modelIdOverride === null && getConfiguredModelId() === null) {
     return "model";
   }
 
@@ -652,6 +736,24 @@ function getNextStepAfterProvider(
   provider: OpenWikiProvider,
   modelIdOverride: string | null,
 ): PromptStep | null {
+  if (
+    getProviderBaseUrlEnvKey(provider) !== null &&
+    getConfiguredBaseUrl(provider) === null
+  ) {
+    return "base-url";
+  }
+
+  if (!process.env[getProviderApiKeyEnvKey(provider)]) {
+    return "api-key";
+  }
+
+  return getNextStepAfterApiKey(provider, modelIdOverride);
+}
+
+function getNextStepAfterBaseUrl(
+  provider: OpenWikiProvider,
+  modelIdOverride: string | null,
+): PromptStep | null {
   if (!process.env[getProviderApiKeyEnvKey(provider)]) {
     return "api-key";
   }
@@ -663,10 +765,7 @@ function getNextStepAfterApiKey(
   provider: OpenWikiProvider,
   modelIdOverride: string | null,
 ): PromptStep | null {
-  if (
-    modelIdOverride === null &&
-    process.env[OPENWIKI_MODEL_ID_ENV_KEY] === undefined
-  ) {
+  if (modelIdOverride === null && getConfiguredModelId() === null) {
     return "model";
   }
 
@@ -693,11 +792,15 @@ function getModelSetupDetail(
     return `using ${modelIdOverride} for this run`;
   }
 
-  if (process.env[OPENWIKI_MODEL_ID_ENV_KEY]) {
-    return process.env[OPENWIKI_MODEL_ID_ENV_KEY] ?? "";
+  const configuredModelId = getConfiguredModelId();
+  if (configuredModelId !== null) {
+    return configuredModelId;
   }
 
-  return `default ${getDefaultModelId(provider)}`;
+  const defaultModelId = getDefaultModelId(provider);
+  return defaultModelId === null
+    ? "enter a model ID"
+    : `default ${defaultModelId}`;
 }
 
 type ModelSelectionOption =
@@ -776,7 +879,11 @@ function moveSelectionIndex(
 }
 
 function getProviderArticle(provider: OpenWikiProvider): "a" | "an" {
-  return provider === "baseten" || provider === "fireworks" ? "a" : "an";
+  return provider === "baseten" ||
+    provider === "fireworks" ||
+    provider === "google-compatible"
+    ? "a"
+    : "an";
 }
 
 function sanitizeInputChunk(value: string): string {

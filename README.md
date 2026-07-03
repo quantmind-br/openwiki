@@ -70,6 +70,6 @@ These configuration options and secrets will be saved to `~/.openwiki/.env` on y
 
 ## Customizing
 
-OpenWiki supports OpenRouter, Fireworks, Baseten, OpenAI and Anthropic out of the box. By default, there are a few models pre-defined (GLM 5.2, Kimi K2.6, Sonnet 5, etc) but for each inference provider, OpenWiki will allow you to specify your own custom model ID.
+OpenWiki supports OpenRouter, Fireworks, Baseten, OpenAI, and Anthropic out of the box. By default, there are a few models pre-defined (GLM 5.2, Kimi K2.6, Sonnet 5, etc), but for each inference provider, OpenWiki will allow you to specify your own custom model ID. OpenWiki additionally supports any OpenAI-, Anthropic-, or Google-compatible endpoint via the `OpenAI Compatible`, `Anthropic Compatible`, and `Google Compatible` providers. For compatible providers, you supply a base URL (`OPENAI_COMPATIBLE_BASE_URL`, `ANTHROPIC_COMPATIBLE_BASE_URL`, or `GOOGLE_COMPATIBLE_BASE_URL`), an API key (`*_COMPATIBLE_API_KEY`; enter any placeholder for endpoints without auth), and a model ID. The interactive setup collects those values and stores them in `~/.openwiki/.env`. OpenAI-compatible base URLs include the path prefix, for example `https://host/v1`; Anthropic-compatible base URLs are origins because the SDK appends `/v1/messages`; Google-compatible base URLs are origins because the SDK appends `/v1beta/...`.
 
 If there's an inference provider or model you'd like to see added, please open a PR!
