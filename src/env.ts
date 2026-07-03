@@ -4,11 +4,14 @@ import path from "node:path";
 import {
   ANTHROPIC_API_KEY_ENV_KEY,
   BASETEN_API_KEY_ENV_KEY,
+  CUSTOM_API_KEY_ENV_KEY,
   FIREWORKS_API_KEY_ENV_KEY,
+  isValidBaseUrl,
   isValidModelId,
   normalizeProvider,
   OPENAI_API_KEY_ENV_KEY,
   OPENROUTER_API_KEY_ENV_KEY,
+  OPENWIKI_BASE_URL_ENV_KEY,
   OPENWIKI_MODEL_ID_ENV_KEY,
   OPENWIKI_PROVIDER_ENV_KEY,
 } from "./constants.js";
@@ -36,7 +39,9 @@ const managedEnvKeys = [
   OPENAI_API_KEY_ENV_KEY,
   ANTHROPIC_API_KEY_ENV_KEY,
   OPENROUTER_API_KEY_ENV_KEY,
+  CUSTOM_API_KEY_ENV_KEY,
   OPENWIKI_PROVIDER_ENV_KEY,
+  OPENWIKI_BASE_URL_ENV_KEY,
   OPENWIKI_MODEL_ID_ENV_KEY,
   "LANGSMITH_API_KEY",
   "LANGCHAIN_PROJECT",
@@ -72,11 +77,13 @@ export async function getCredentialDiagnostics(): Promise<
 
   return [
     createCredentialDiagnostic(OPENWIKI_PROVIDER_ENV_KEY, fileEnv),
+    createCredentialDiagnostic(OPENWIKI_BASE_URL_ENV_KEY, fileEnv),
     createCredentialDiagnostic(BASETEN_API_KEY_ENV_KEY, fileEnv),
     createCredentialDiagnostic(FIREWORKS_API_KEY_ENV_KEY, fileEnv),
     createCredentialDiagnostic(OPENAI_API_KEY_ENV_KEY, fileEnv),
     createCredentialDiagnostic(ANTHROPIC_API_KEY_ENV_KEY, fileEnv),
     createCredentialDiagnostic(OPENROUTER_API_KEY_ENV_KEY, fileEnv),
+    createCredentialDiagnostic(CUSTOM_API_KEY_ENV_KEY, fileEnv),
     createCredentialDiagnostic(OPENWIKI_MODEL_ID_ENV_KEY, fileEnv),
     createCredentialDiagnostic("LANGSMITH_API_KEY", fileEnv),
   ];
@@ -136,13 +143,17 @@ function createCredentialDiagnostic(
     preview:
       key === OPENWIKI_MODEL_ID_ENV_KEY || key === OPENWIKI_PROVIDER_ENV_KEY
         ? JSON.stringify(value)
-        : createCredentialPreview(value),
+        : key === OPENWIKI_BASE_URL_ENV_KEY
+          ? createBaseUrlPreview(value)
+          : createCredentialPreview(value),
     warnings:
       key === OPENWIKI_MODEL_ID_ENV_KEY
         ? getModelWarnings(value)
         : key === OPENWIKI_PROVIDER_ENV_KEY
           ? getProviderWarnings(value)
-          : getCredentialWarnings(value),
+          : key === OPENWIKI_BASE_URL_ENV_KEY
+            ? getBaseUrlWarnings(value)
+            : getCredentialWarnings(value),
   };
 }
 
@@ -197,6 +208,25 @@ function getCredentialWarnings(value: string): string[] {
 
 function getModelWarnings(value: string): string[] {
   return isValidModelId(value) ? [] : ["invalid model ID"];
+}
+
+function getBaseUrlWarnings(value: string): string[] {
+  return isValidBaseUrl(value) ? [] : ["invalid base URL"];
+}
+
+function createBaseUrlPreview(value: string): string {
+  try {
+    const url = new URL(value.trim());
+
+    url.username = "";
+    url.password = "";
+    url.search = "";
+    url.hash = "";
+
+    return JSON.stringify(url.toString());
+  } catch {
+    return JSON.stringify(value);
+  }
 }
 
 function getProviderWarnings(value: string): string[] {

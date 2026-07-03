@@ -5,7 +5,9 @@ export const FIREWORKS_API_KEY_ENV_KEY = "FIREWORKS_API_KEY";
 export const OPENAI_API_KEY_ENV_KEY = "OPENAI_API_KEY";
 export const ANTHROPIC_API_KEY_ENV_KEY = "ANTHROPIC_API_KEY";
 export const OPENROUTER_API_KEY_ENV_KEY = "OPENROUTER_API_KEY";
+export const CUSTOM_API_KEY_ENV_KEY = "CUSTOM_API_KEY";
 export const OPENWIKI_PROVIDER_ENV_KEY = "OPENWIKI_PROVIDER";
+export const OPENWIKI_BASE_URL_ENV_KEY = "OPENWIKI_BASE_URL";
 export const OPENWIKI_MODEL_ID_ENV_KEY = "OPENWIKI_MODEL_ID";
 export const DEFAULT_PROVIDER = "openrouter";
 export const OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1";
@@ -13,6 +15,7 @@ export const OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1";
 export type OpenWikiProvider =
   | "anthropic"
   | "baseten"
+  | "custom"
   | "fireworks"
   | "openai"
   | "openrouter";
@@ -29,6 +32,7 @@ type ProviderConfig = {
   baseURL?: string;
   label: string;
   modelOptions: ProviderModelOption[];
+  requiresBaseUrl?: boolean;
 };
 
 export const SELECTABLE_OPENWIKI_PROVIDERS = [
@@ -37,6 +41,7 @@ export const SELECTABLE_OPENWIKI_PROVIDERS = [
   "fireworks",
   "openai",
   "anthropic",
+  "custom",
 ] as const satisfies readonly SelectableOpenWikiProvider[];
 
 export const PROVIDER_CONFIGS: Record<OpenWikiProvider, ProviderConfig> = {
@@ -92,6 +97,12 @@ export const PROVIDER_CONFIGS: Record<OpenWikiProvider, ProviderConfig> = {
       { id: "openai/gpt-5.5", label: "GPT 5.5" },
     ],
   },
+  custom: {
+    apiKeyEnvKey: CUSTOM_API_KEY_ENV_KEY,
+    label: "OpenAI-compatible",
+    modelOptions: [],
+    requiresBaseUrl: true,
+  },
 };
 
 export const DEFAULT_MODEL_ID =
@@ -126,6 +137,52 @@ export function getProviderModelOptions(
 
 export function getDefaultModelId(provider: OpenWikiProvider): string {
   return getProviderModelOptions(provider)[0]?.id ?? DEFAULT_MODEL_ID;
+}
+
+export function providerRequiresBaseUrl(provider: OpenWikiProvider): boolean {
+  return getProviderConfig(provider).requiresBaseUrl === true;
+}
+
+export function normalizeBaseUrl(value: string): string {
+  return value.trim().replace(/\/+$/u, "");
+}
+
+export function isValidBaseUrl(value: string): boolean {
+  const baseUrl = normalizeBaseUrl(value);
+
+  if (baseUrl.length === 0 || baseUrl.length > 2000) {
+    return false;
+  }
+
+  try {
+    const url = new URL(baseUrl);
+
+    return (
+      (url.protocol === "http:" || url.protocol === "https:") &&
+      url.host.length > 0
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function resolveConfiguredBaseUrl(
+  provider: OpenWikiProvider,
+  env: NodeJS.ProcessEnv = process.env,
+): string | undefined {
+  const config = getProviderConfig(provider);
+
+  if (config.baseURL) {
+    return config.baseURL;
+  }
+
+  if (config.requiresBaseUrl) {
+    const value = env[OPENWIKI_BASE_URL_ENV_KEY];
+
+    return value ? normalizeBaseUrl(value) : undefined;
+  }
+
+  return undefined;
 }
 
 export function normalizeProvider(

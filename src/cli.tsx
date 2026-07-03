@@ -33,14 +33,18 @@ import {
   getProviderApiKeyEnvKey,
   getProviderLabel,
   getProviderModelOptions,
+  isValidBaseUrl,
   isValidModelId,
   normalizeModelId,
   normalizeProvider,
   OPENAI_API_KEY_ENV_KEY,
+  OPENWIKI_BASE_URL_ENV_KEY,
   OPENWIKI_PROVIDER_ENV_KEY,
   OPENWIKI_MODEL_ID_ENV_KEY,
   OPENROUTER_API_KEY_ENV_KEY,
   OPEN_WIKI_DIR,
+  providerRequiresBaseUrl,
+  resolveConfiguredBaseUrl,
   resolveConfiguredProvider,
   SELECTABLE_OPENWIKI_PROVIDERS,
   OPENWIKI_VERSION,
@@ -200,6 +204,18 @@ function App({ command }: AppProps) {
   }
 
   async function selectProvider(provider: OpenWikiProvider) {
+    if (
+      providerRequiresBaseUrl(provider) &&
+      !isValidBaseUrl(resolveConfiguredBaseUrl(provider) ?? "")
+    ) {
+      await saveOpenWikiEnv({
+        [OPENWIKI_PROVIDER_ENV_KEY]: provider,
+      });
+      setSessionProvider(provider);
+      setSessionModelId(null);
+      return;
+    }
+
     const modelId = getDefaultModelId(provider);
 
     await saveOpenWikiEnv({
@@ -245,6 +261,18 @@ function App({ command }: AppProps) {
       setRunState({
         status: "error",
         message: `${apiKeyEnvKey} is required. Run openwiki in an interactive terminal to save credentials.`,
+      });
+      return;
+    }
+
+    if (
+      providerRequiresBaseUrl(sessionProvider) &&
+      !isValidBaseUrl(resolveConfiguredBaseUrl(sessionProvider) ?? "") &&
+      !process.stdin.isTTY
+    ) {
+      setRunState({
+        status: "error",
+        message: `${OPENWIKI_BASE_URL_ENV_KEY} is required. Run openwiki in an interactive terminal to save credentials.`,
       });
       return;
     }
@@ -1506,7 +1534,7 @@ function ChatInput({
 
     if (provider === null) {
       setError(
-        "Enter a valid provider: openrouter, baseten, fireworks, openai, or anthropic.",
+        `Enter a valid provider: ${SELECTABLE_OPENWIKI_PROVIDERS.join(", ")}.`,
       );
       return;
     }
@@ -1519,9 +1547,13 @@ function ChatInput({
       await onProviderSelect(provider);
       resetInput();
       setNotice(
-        `Provider switched to ${getProviderLabel(provider)} with model ${getDefaultModelId(
-          provider,
-        )}. Ensure ${getProviderApiKeyEnvKey(provider)} is set.`,
+        providerRequiresBaseUrl(provider)
+          ? `Provider switched to ${getProviderLabel(provider)}. Set the base URL, ${getProviderApiKeyEnvKey(
+              provider,
+            )}, and a model on your next message.`
+          : `Provider switched to ${getProviderLabel(provider)} with model ${getDefaultModelId(
+              provider,
+            )}. Ensure ${getProviderApiKeyEnvKey(provider)} is set.`,
       );
     } catch (saveError) {
       setError(
@@ -1714,7 +1746,9 @@ function SlashMenu({
             description={
               provider === currentProvider
                 ? "current"
-                : `default model ${getDefaultModelId(provider)}`
+                : providerRequiresBaseUrl(provider)
+                  ? "set base URL, key, and model"
+                  : `default model ${getDefaultModelId(provider)}`
             }
             isSelected={index === menuState.selectedIndex}
             key={provider}
@@ -3127,6 +3161,17 @@ function resolveStartupCommand(command: CliCommand): CliCommand {
         kind: "error",
         exitCode: 1,
         message: `${apiKeyEnvKey} is required for non-interactive runs. Run openwiki in an interactive terminal to save credentials.`,
+      };
+    }
+
+    if (
+      providerRequiresBaseUrl(provider) &&
+      !isValidBaseUrl(resolveConfiguredBaseUrl(provider) ?? "")
+    ) {
+      return {
+        kind: "error",
+        exitCode: 1,
+        message: `${OPENWIKI_BASE_URL_ENV_KEY} is required for non-interactive runs. Run openwiki in an interactive terminal to save credentials.`,
       };
     }
   }

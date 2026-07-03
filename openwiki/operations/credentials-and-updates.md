@@ -17,8 +17,9 @@ It also ships with a GitHub Actions workflow example for scheduled updates.
 The file stores provider configuration and API keys:
 
 - `OPENWIKI_PROVIDER` — the selected model provider
+- `OPENWIKI_BASE_URL` — the base URL for the OpenAI-compatible `custom` provider (unused by the built-in providers, which have fixed endpoints)
 - `OPENWIKI_MODEL_ID` — the default model ID
-- Provider API keys: `OPENROUTER_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `BASETEN_API_KEY`, `FIREWORKS_API_KEY`
+- Provider API keys: `OPENROUTER_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `BASETEN_API_KEY`, `FIREWORKS_API_KEY`, `CUSTOM_API_KEY`
 - Optional LangSmith settings: `LANGSMITH_API_KEY`, `LANGCHAIN_PROJECT`, `LANGCHAIN_TRACING_V2`
 
 The loader merges those values into `process.env`, while preferring existing process-level values over file values. Deprecated keys (`OPENAI_BASE_URL`, `OPENAI_ORG_ID`, `OPENAI_PROJECT`) are skipped on load and removed on save.
@@ -26,11 +27,14 @@ The loader merges those values into `process.env`, while preferring existing pro
 `src/credentials.tsx` provides the interactive bootstrap flow when required:
 
 - prompts for a provider (arrow-key selection menu),
+- for the OpenAI-compatible `custom` provider only, prompts for a base URL (validated as an `http`/`https` URL) saved as `OPENWIKI_BASE_URL`,
 - prompts for the provider's API key,
-- prompts for a model choice (arrow-key selection from the provider's model list, or a custom model ID),
+- prompts for a model choice (arrow-key selection from the provider's model list, or a custom model ID; the `custom` provider has no presets, so it goes straight to free-text model entry),
 - optionally prompts for a LangSmith key,
 - writes the results with restrictive file permissions,
 - removes deprecated OpenAI-related environment variables when saving.
+
+The base-URL step is inserted between the provider and API-key steps only when the selected provider requires one (`providerRequiresBaseUrl()` in `src/constants.ts`).
 
 The setup flow runs for **all** interactive commands (chat, init, and update) when credentials are missing — not just chat. In non-interactive mode (no TTY or `--print`), missing provider keys produce an error instead of a prompt.
 
@@ -42,7 +46,9 @@ The setup flow runs for **all** interactive commands (chat, init, and update) wh
 2. Otherwise, if `OPENROUTER_API_KEY` is present, default to `openrouter`.
 3. Otherwise, fall back to `DEFAULT_PROVIDER` (`openrouter`).
 
-`needsCredentialSetup()` in `src/credentials.tsx` checks whether the provider env var, the provider's API key, a model ID (unless overridden), and a LangSmith key are all present. Any missing value triggers the interactive flow.
+The `custom` provider is never auto-selected — it is used only when `OPENWIKI_PROVIDER=custom` is set explicitly, so a stray `CUSTOM_API_KEY` does not disturb the openrouter fallback.
+
+`needsCredentialSetup()` in `src/credentials.tsx` checks whether the provider env var, a valid base URL (for providers that require one), the provider's API key, a model ID (unless overridden), and a LangSmith key are all present. Any missing value triggers the interactive flow. At runtime, `src/agent/index.ts` enforces the same requirements with `ensureProviderKey()` and `ensureProviderBaseUrl()`.
 
 ## Model and credential diagnostics
 
@@ -54,9 +60,10 @@ The env layer also produces diagnostics for the CLI UI. Those diagnostics report
 - a masked preview,
 - warnings for suspicious formatting such as whitespace, newlines, quotes, or bracketed suffixes,
 - invalid model IDs,
-- invalid provider values.
+- invalid provider values,
+- invalid base URLs.
 
-Diagnostics cover all five provider keys plus `OPENWIKI_PROVIDER`, `OPENWIKI_MODEL_ID`, and `LANGSMITH_API_KEY`. This makes startup problems easier to diagnose without exposing secret values.
+Diagnostics cover all six provider keys plus `OPENWIKI_PROVIDER`, `OPENWIKI_BASE_URL`, `OPENWIKI_MODEL_ID`, and `LANGSMITH_API_KEY`. Secret keys (including `CUSTOM_API_KEY`) are masked; `OPENWIKI_BASE_URL` is shown but redacted (userinfo and query string stripped) so an endpoint is visible without leaking embedded credentials. This makes startup problems easier to diagnose without exposing secret values.
 
 ## Update metadata
 

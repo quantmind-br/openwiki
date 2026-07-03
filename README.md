@@ -64,12 +64,14 @@ openwiki --help
 
 `openwiki` will automatically append prompting to your `AGENTS.md` and/or `CLAUDE.md` files to instruct your coding agent to reference it when searching for context. If the file does not already exist in your repository, OpenWiki will create it for you.
 
-On the first interactive run, OpenWiki will have you configure your inference provider, API key, and LLM. You will also be able to set a LangSmith API key to trace your OpenWiki runs to a LangSmith tracing project named "openwiki" (optional).
+On the first interactive run, OpenWiki will have you configure your inference provider, API key, and LLM. If you pick the **OpenAI-compatible** provider, you will also be prompted for a base URL, so you can point OpenWiki at any OpenAI-compatible endpoint (a local server such as vLLM, Ollama, or LM Studio, a gateway/proxy, or a provider that isn't on the built-in list). You will also be able to set a LangSmith API key to trace your OpenWiki runs to a LangSmith tracing project named "openwiki" (optional).
 
 These configuration options and secrets will be saved to `~/.openwiki/.env` on your local machine.
 
 ## Customizing
 
 OpenWiki supports OpenRouter, Fireworks, Baseten, OpenAI and Anthropic out of the box. By default, there are a few models pre-defined (GLM 5.2, Kimi K2.6, Sonnet 5, etc) but for each inference provider, OpenWiki will allow you to specify your own custom model ID.
+
+For anything else, choose the **OpenAI-compatible** provider and configure the base URL, API key, and model ID interactively. These are saved as `OPENWIKI_BASE_URL`, `CUSTOM_API_KEY`, and `OPENWIKI_MODEL_ID`, so you can use any endpoint that speaks the OpenAI chat-completions API.
 
 If there's an inference provider or model you'd like to see added, please open a PR!

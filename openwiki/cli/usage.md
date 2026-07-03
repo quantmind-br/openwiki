@@ -43,10 +43,13 @@ The UI persists provider and model selection back to `~/.openwiki/.env` through 
 
 The first interactive run can prompt for:
 
-- a **provider** (`OPENWIKI_PROVIDER`) — openrouter, baseten, fireworks, openai, or anthropic,
-- the **provider API key** (e.g. `OPENROUTER_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `BASETEN_API_KEY`, `FIREWORKS_API_KEY`),
-- a **model ID** stored as `OPENWIKI_MODEL_ID` — chosen from the provider's model list or a custom ID,
+- a **provider** (`OPENWIKI_PROVIDER`) — openrouter, baseten, fireworks, openai, anthropic, or custom,
+- for the **custom** (OpenAI-compatible) provider only, a **base URL** stored as `OPENWIKI_BASE_URL` — any `http(s)` endpoint that speaks the OpenAI chat-completions API,
+- the **provider API key** (e.g. `OPENROUTER_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `BASETEN_API_KEY`, `FIREWORKS_API_KEY`, `CUSTOM_API_KEY`),
+- a **model ID** stored as `OPENWIKI_MODEL_ID` — chosen from the provider's model list, or a custom ID (the custom provider has no presets, so it always prompts for a free-text model ID),
 - optional `LANGSMITH_API_KEY` for tracing.
+
+For the custom provider the onboarding order is **provider → base URL → API key → model → LangSmith**; the base-URL step is skipped for the built-in providers, which have fixed endpoints.
 
 If a LangSmith key is provided, onboarding also enables `LANGCHAIN_PROJECT=openwiki` and `LANGCHAIN_TRACING_V2=true`.
 
@@ -63,8 +66,9 @@ Providers and their model options are defined in `PROVIDER_CONFIGS` in `src/cons
 | fireworks  | `FIREWORKS_API_KEY`  | `https://api.fireworks.ai/inference/v1` | GLM 5.2, Kimi K2.7 Code                                               |
 | openai     | `OPENAI_API_KEY`     | (default)                               | GPT 5.4 mini, GPT 5.5                                                 |
 | anthropic  | `ANTHROPIC_API_KEY`  | (default)                               | Haiku, Sonnet, Opus                                                   |
+| custom     | `CUSTOM_API_KEY`     | `OPENWIKI_BASE_URL` (user-supplied)     | none — enter a custom model ID                                        |
 
-The default provider is `openrouter`. `resolveConfiguredProvider()` picks the provider from `OPENWIKI_PROVIDER`, falling back to openrouter if `OPENROUTER_API_KEY` is set, then to `DEFAULT_PROVIDER`.
+The default provider is `openrouter`. `resolveConfiguredProvider()` picks the provider from `OPENWIKI_PROVIDER`, falling back to openrouter if `OPENROUTER_API_KEY` is set, then to `DEFAULT_PROVIDER`. The `custom` provider is selected only by an explicit `OPENWIKI_PROVIDER=custom` and requires a valid `OPENWIKI_BASE_URL`; its base URL is resolved by `resolveConfiguredBaseUrl()` (which returns each built-in provider's fixed base URL and the env value for custom). Base URLs are validated with `isValidBaseUrl()` (an `http`/`https` URL) and normalized with `normalizeBaseUrl()` (trims and strips a trailing slash).
 
 ## Help text and validation
 
