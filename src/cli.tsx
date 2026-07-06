@@ -29,7 +29,7 @@ import {
   ANTHROPIC_API_KEY_ENV_KEY,
   BASETEN_API_KEY_ENV_KEY,
   FIREWORKS_API_KEY_ENV_KEY,
-  getConfiguredBaseUrl,
+  resolveProviderBaseUrl,
   getConfiguredModelId,
   getDefaultModelId,
   getProviderApiKeyEnvKey,
@@ -258,7 +258,7 @@ function App({ command }: AppProps) {
     const baseUrlEnvKey = getProviderBaseUrlEnvKey(sessionProvider);
     if (
       baseUrlEnvKey !== null &&
-      getConfiguredBaseUrl(sessionProvider) === null &&
+      !resolveProviderBaseUrl(sessionProvider) &&
       !process.stdin.isTTY
     ) {
       setRunState({
@@ -464,6 +464,7 @@ function App({ command }: AppProps) {
         {runState.result.savedApiKey ||
         runState.result.savedBaseUrl ||
         runState.result.savedProvider ||
+        runState.result.savedBaseUrl ||
         runState.result.savedModelId ||
         runState.result.savedLangSmithKey ? (
           <StatusLine tone="success" label="Credentials" value="saved" />
@@ -3152,7 +3153,7 @@ function resolveStartupCommand(command: CliCommand): CliCommand {
 
     const baseUrlEnvKey = getProviderBaseUrlEnvKey(provider);
     const hasProviderBaseUrl =
-      baseUrlEnvKey === null || getConfiguredBaseUrl(provider) !== null;
+      baseUrlEnvKey === null || resolveProviderBaseUrl(provider) !== undefined;
     if (!hasProviderKey) {
       return {
         kind: "error",

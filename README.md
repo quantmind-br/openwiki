@@ -70,6 +70,37 @@ These configuration options and secrets will be saved to `~/.openwiki/.env` on y
 
 ## Customizing
 
-OpenWiki supports OpenRouter, Fireworks, Baseten, OpenAI, and Anthropic out of the box. By default, there are a few models pre-defined (GLM 5.2, Kimi K2.6, Sonnet 5, etc), but for each inference provider, OpenWiki will allow you to specify your own custom model ID. OpenWiki additionally supports any OpenAI-, Anthropic-, or Google-compatible endpoint via the `OpenAI Compatible`, `Anthropic Compatible`, and `Google Compatible` providers. For compatible providers, you supply a base URL (`OPENAI_COMPATIBLE_BASE_URL`, `ANTHROPIC_COMPATIBLE_BASE_URL`, or `GOOGLE_COMPATIBLE_BASE_URL`), an API key (`*_COMPATIBLE_API_KEY`; enter any placeholder for endpoints without auth), and a model ID. The interactive setup collects those values and stores them in `~/.openwiki/.env`. OpenAI-compatible base URLs include the path prefix, for example `https://host/v1`; Anthropic-compatible base URLs are origins because the SDK appends `/v1/messages`; Google-compatible base URLs are origins because the SDK appends `/v1beta/...`.
+OpenWiki supports OpenRouter, Fireworks, Baseten, OpenAI, and Anthropic out of the box. By default, there are a few models pre-defined (GLM 5.2, Kimi K2.6, Sonnet 5, etc), but for each inference provider, OpenWiki will allow you to specify your own custom model ID. OpenWiki additionally supports any OpenAI-, Anthropic-, or Google-compatible endpoint via the `openai-compatible`, `anthropic-compatible`, and `google-compatible` providers. For compatible providers, you supply a base URL, an API key (enter any placeholder for endpoints without auth), and a model ID. The interactive setup collects those values and stores them in `~/.openwiki/.env`.
+
+### Alternative base URLs
+
+To route the Anthropic provider at an alternative, Anthropic-compatible endpoint
+(for example a self-hosted or proxied gateway) instead of the default API, set
+`ANTHROPIC_BASE_URL` alongside `ANTHROPIC_API_KEY`:
+
+```bash
+OPENWIKI_PROVIDER=anthropic
+ANTHROPIC_API_KEY=your-key
+ANTHROPIC_BASE_URL=https://your-gateway.example.com/anthropic
+```
+
+### OpenAI-compatible endpoints
+
+The `openai-compatible` provider targets any OpenAI-compatible chat-completions
+endpoint via a required base URL:
+
+```bash
+OPENWIKI_PROVIDER=openai-compatible
+OPENAI_COMPATIBLE_API_KEY=your-gateway-key
+OPENAI_COMPATIBLE_BASE_URL=https://your-gateway.example.com/v1
+OPENWIKI_MODEL_ID=your-gateway-model-name
+```
+
+### Anthropic-compatible and Google-compatible endpoints
+
+`anthropic-compatible` and `google-compatible` work the same way — set the
+corresponding `*_COMPATIBLE_API_KEY` and `*_COMPATIBLE_BASE_URL` env vars.
+
+Base URLs (and all credentials) can be set in your environment or stored in `~/.openwiki/.env`.
 
 If there's an inference provider or model you'd like to see added, please open a PR!

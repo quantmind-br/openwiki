@@ -4,6 +4,7 @@ export const BASETEN_API_KEY_ENV_KEY = "BASETEN_API_KEY";
 export const FIREWORKS_API_KEY_ENV_KEY = "FIREWORKS_API_KEY";
 export const OPENAI_API_KEY_ENV_KEY = "OPENAI_API_KEY";
 export const ANTHROPIC_API_KEY_ENV_KEY = "ANTHROPIC_API_KEY";
+export const ANTHROPIC_BASE_URL_ENV_KEY = "ANTHROPIC_BASE_URL";
 export const OPENROUTER_API_KEY_ENV_KEY = "OPENROUTER_API_KEY";
 export const OPENAI_COMPATIBLE_API_KEY_ENV_KEY = "OPENAI_COMPATIBLE_API_KEY";
 export const OPENAI_COMPATIBLE_BASE_URL_ENV_KEY = "OPENAI_COMPATIBLE_BASE_URL";
@@ -38,8 +39,16 @@ export type ProviderModelOption = {
 type ProviderConfig = {
   apiKeyEnvKey: string;
   baseURL?: string;
+  /**
+   * Environment variable that, when set, overrides {@link ProviderConfig.baseURL}
+   * with an alternative base URL (e.g. a self-hosted or proxied endpoint).
+   */
   baseUrlEnvKey?: string;
-  baseUrlHint?: string;
+  /**
+   * When true, the provider has no default endpoint and requires a base URL to
+   * be supplied via {@link ProviderConfig.baseUrlEnvKey}.
+   */
+  requiresBaseUrl?: boolean;
   label: string;
   modelOptions: ProviderModelOption[];
 };
@@ -87,12 +96,34 @@ export const PROVIDER_CONFIGS: Record<OpenWikiProvider, ProviderConfig> = {
   },
   anthropic: {
     apiKeyEnvKey: ANTHROPIC_API_KEY_ENV_KEY,
+    baseUrlEnvKey: ANTHROPIC_BASE_URL_ENV_KEY,
     label: "Anthropic",
     modelOptions: [
       { id: "claude-haiku-4-5", label: "Haiku" },
       { id: "claude-sonnet-5", label: "Sonnet" },
-      { id: "claude-opus-4.8", label: "Opus" },
+      { id: "claude-opus-4-8", label: "Opus" },
     ],
+  },
+  "openai-compatible": {
+    apiKeyEnvKey: OPENAI_COMPATIBLE_API_KEY_ENV_KEY,
+    baseUrlEnvKey: OPENAI_COMPATIBLE_BASE_URL_ENV_KEY,
+    requiresBaseUrl: true,
+    label: "OpenAI Compatible",
+    modelOptions: [],
+  },
+  "anthropic-compatible": {
+    apiKeyEnvKey: ANTHROPIC_COMPATIBLE_API_KEY_ENV_KEY,
+    baseUrlEnvKey: ANTHROPIC_COMPATIBLE_BASE_URL_ENV_KEY,
+    requiresBaseUrl: true,
+    label: "Anthropic Compatible",
+    modelOptions: [],
+  },
+  "google-compatible": {
+    apiKeyEnvKey: GOOGLE_COMPATIBLE_API_KEY_ENV_KEY,
+    baseUrlEnvKey: GOOGLE_COMPATIBLE_BASE_URL_ENV_KEY,
+    requiresBaseUrl: true,
+    label: "Google Compatible",
+    modelOptions: [],
   },
   openrouter: {
     apiKeyEnvKey: OPENROUTER_API_KEY_ENV_KEY,
@@ -107,27 +138,6 @@ export const PROVIDER_CONFIGS: Record<OpenWikiProvider, ProviderConfig> = {
       { id: "openai/gpt-5.4-mini", label: "GPT 5.4 mini" },
       { id: "openai/gpt-5.5", label: "GPT 5.5" },
     ],
-  },
-  "openai-compatible": {
-    apiKeyEnvKey: OPENAI_COMPATIBLE_API_KEY_ENV_KEY,
-    baseUrlEnvKey: OPENAI_COMPATIBLE_BASE_URL_ENV_KEY,
-    baseUrlHint: "https://api.example.com/v1",
-    label: "OpenAI Compatible",
-    modelOptions: [],
-  },
-  "anthropic-compatible": {
-    apiKeyEnvKey: ANTHROPIC_COMPATIBLE_API_KEY_ENV_KEY,
-    baseUrlEnvKey: ANTHROPIC_COMPATIBLE_BASE_URL_ENV_KEY,
-    baseUrlHint: "https://api.example.com",
-    label: "Anthropic Compatible",
-    modelOptions: [],
-  },
-  "google-compatible": {
-    apiKeyEnvKey: GOOGLE_COMPATIBLE_API_KEY_ENV_KEY,
-    baseUrlEnvKey: GOOGLE_COMPATIBLE_BASE_URL_ENV_KEY,
-    baseUrlHint: "https://generativelanguage.googleapis.com",
-    label: "Google Compatible",
-    modelOptions: [],
   },
 };
 
@@ -155,6 +165,53 @@ export function getProviderApiKeyEnvKey(provider: OpenWikiProvider): string {
   return getProviderConfig(provider).apiKeyEnvKey;
 }
 
+/**
+ * Resolves the base URL for a provider, preferring an alternative base URL from
+ * the provider's configured environment variable over the built-in default.
+ * Returns `undefined` when neither is set, so callers fall back to the SDK's
+ * own default endpoint.
+ */
+export function resolveProviderBaseUrl(
+  provider: OpenWikiProvider,
+  env: NodeJS.ProcessEnv = process.env,
+): string | undefined {
+  const config = getProviderConfig(provider);
+  const override = config.baseUrlEnvKey ? env[config.baseUrlEnvKey] : undefined;
+  const trimmedOverride = override?.trim();
+
+  if (trimmedOverride) {
+    return trimmedOverride;
+  }
+
+  return config.baseURL;
+}
+
+export function getProviderBaseUrlEnvKey(
+  provider: OpenWikiProvider,
+): string | undefined {
+  return getProviderConfig(provider).baseUrlEnvKey;
+}
+
+export function providerRequiresBaseUrl(provider: OpenWikiProvider): boolean {
+  return getProviderConfig(provider).requiresBaseUrl === true;
+}
+
+export function isValidBaseUrl(value: string): boolean {
+  const trimmed = value.trim();
+
+  if (trimmed.length === 0) {
+    return false;
+  }
+
+  try {
+    const url = new URL(trimmed);
+
+    return url.protocol === "http:" || url.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
 export function getProviderModelOptions(
   provider: OpenWikiProvider,
 ): ProviderModelOption[] {
@@ -163,18 +220,6 @@ export function getProviderModelOptions(
 
 export function getDefaultModelId(provider: OpenWikiProvider): string | null {
   return getProviderModelOptions(provider)[0]?.id ?? null;
-}
-
-export function getProviderBaseUrlEnvKey(
-  provider: OpenWikiProvider,
-): string | null {
-  return getProviderConfig(provider).baseUrlEnvKey ?? null;
-}
-
-export function getProviderBaseUrlHint(
-  provider: OpenWikiProvider,
-): string | null {
-  return getProviderConfig(provider).baseUrlHint ?? null;
 }
 
 export function normalizeProvider(
@@ -204,41 +249,6 @@ export function resolveConfiguredProvider(
 
 export function normalizeModelId(value: string): string {
   return value.trim();
-}
-
-export function normalizeBaseUrl(value: string): string {
-  return value.trim().replace(/\/+$/u, "");
-}
-
-export function isValidBaseUrl(value: string): boolean {
-  const normalized = normalizeBaseUrl(value);
-
-  try {
-    const url = new URL(normalized);
-    return (
-      (url.protocol === "http:" || url.protocol === "https:") &&
-      url.host.length > 0
-    );
-  } catch {
-    return false;
-  }
-}
-
-export function getConfiguredBaseUrl(
-  provider: OpenWikiProvider,
-  env: NodeJS.ProcessEnv = process.env,
-): string | null {
-  const envKey = getProviderBaseUrlEnvKey(provider);
-  if (envKey === null) {
-    return null;
-  }
-
-  const value = env[envKey];
-  if (!value || !isValidBaseUrl(value)) {
-    return null;
-  }
-
-  return normalizeBaseUrl(value);
 }
 
 export function getConfiguredModelId(

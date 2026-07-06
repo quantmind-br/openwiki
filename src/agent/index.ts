@@ -17,17 +17,16 @@ import type {
 } from "./types.js";
 import {
   ANTHROPIC_API_KEY_ENV_KEY,
+  ANTHROPIC_BASE_URL_ENV_KEY,
   ANTHROPIC_COMPATIBLE_API_KEY_ENV_KEY,
   ANTHROPIC_COMPATIBLE_BASE_URL_ENV_KEY,
   BASETEN_API_KEY_ENV_KEY,
   FIREWORKS_API_KEY_ENV_KEY,
-  getConfiguredBaseUrl,
   getConfiguredModelId,
   getDefaultModelId,
   getProviderApiKeyEnvKey,
-  getProviderConfig,
-  getProviderLabel,
   getProviderBaseUrlEnvKey,
+  getProviderLabel,
   isValidModelId,
   normalizeModelId,
   GOOGLE_COMPATIBLE_API_KEY_ENV_KEY,
@@ -40,12 +39,16 @@ import {
   OPENROUTER_FALLBACK_MODEL_IDS,
   OPENWIKI_MODEL_ID_ENV_KEY,
   OPENWIKI_PROVIDER_ENV_KEY,
+  providerRequiresBaseUrl,
   resolveConfiguredProvider,
+  resolveProviderBaseUrl,
   type OpenWikiProvider,
 } from "../constants.js";
 import {
   createOpenWikiContentSnapshot,
+  getUpdateNoopStatus,
   createRunContext,
+  shouldCheckUpdateNoop,
   writeLastUpdateMetadata,
 } from "./utils.js";
 
@@ -66,16 +69,37 @@ export async function runOpenWikiAgent(
   await loadOpenWikiEnv();
   emitDebug(options, "env=loaded ~/.openwiki/.env");
   emitDebug(options, `env.afterLoad ${formatEnvironmentDebug()}`);
+
+  if (command === "update" && shouldCheckUpdateNoop(options)) {
+    const noopStatus = await getUpdateNoopStatus(cwd);
+
+    if (noopStatus.shouldSkip) {
+      const message =
+        "No repository changes detected since the last OpenWiki update; skipping agent run.";
+      emitDebug(options, `update.noop gitHead=${noopStatus.gitHead}`);
+      options.onEvent?.({ type: "text", text: message });
+
+      return {
+        command,
+        model: noopStatus.model,
+        skipped: true,
+      };
+    }
+
+    emitDebug(options, `update.noop=false reason=${noopStatus.reason}`);
+  } else if (command === "update") {
+    emitDebug(options, "update.noop=false reason=user message provided");
+  }
+
   const provider = resolveConfiguredProvider();
-  const providerConfig = getProviderConfig(provider);
+  const providerBaseUrl = resolveProviderBaseUrl(provider);
   emitDebug(options, `provider=${provider}`);
-  const resolvedBaseUrl =
-    getConfiguredBaseUrl(provider) ?? providerConfig.baseURL;
-  if (resolvedBaseUrl) {
-    emitDebug(options, `provider.baseUrl=${JSON.stringify(resolvedBaseUrl)}`);
+  if (providerBaseUrl) {
+    emitDebug(options, `provider.baseUrl=${JSON.stringify(providerBaseUrl)}`);
   }
   ensureProviderCredentials(provider);
   emitDebug(options, `credentials=${provider} key present`);
+  ensureProviderBaseUrl(provider);
   const modelId = resolveModelId(options, provider);
   emitDebug(options, `model=${modelId}`);
 
@@ -367,9 +391,23 @@ function ensureProviderCredentials(provider: OpenWikiProvider): void {
   }
 
   const baseUrlEnvKey = getProviderBaseUrlEnvKey(provider);
-  if (baseUrlEnvKey !== null && getConfiguredBaseUrl(provider) === null) {
+  if (baseUrlEnvKey !== undefined && !resolveProviderBaseUrl(provider)) {
     throw new Error(
       `${baseUrlEnvKey} must be set to a valid http(s) URL to run OpenWiki with ${getProviderLabel(provider)}.`,
+    );
+  }
+}
+
+function ensureProviderBaseUrl(provider: OpenWikiProvider): void {
+  if (!providerRequiresBaseUrl(provider)) {
+    return;
+  }
+
+  if (!resolveProviderBaseUrl(provider)) {
+    const baseUrlEnvKey = getProviderBaseUrlEnvKey(provider) ?? "base URL";
+
+    throw new Error(
+      `${baseUrlEnvKey} is required to run OpenWiki with ${getProviderLabel(provider)}.`,
     );
   }
 }
@@ -399,16 +437,20 @@ function resolveModelId(
 
 async function createModel(provider: OpenWikiProvider, modelId: string) {
   if (provider === "anthropic" || provider === "anthropic-compatible") {
+    const baseURL = resolveProviderBaseUrl(provider);
+
     return new ChatAnthropic(modelId, {
       apiKey: process.env[getProviderApiKeyEnvKey(provider)],
-      anthropicApiUrl: getConfiguredBaseUrl(provider) ?? undefined,
+      ...(baseURL ? { anthropicApiUrl: baseURL } : {}),
     });
   }
 
   if (provider === "google-compatible") {
+    const baseURL = resolveProviderBaseUrl(provider);
+
     return new ChatGoogleGenerativeAI({
       apiKey: process.env[getProviderApiKeyEnvKey(provider)],
-      baseUrl: getConfiguredBaseUrl(provider) ?? undefined,
+      ...(baseURL ? { baseUrl: baseURL } : {}),
       model: modelId,
     });
   }
@@ -426,8 +468,7 @@ async function createModel(provider: OpenWikiProvider, modelId: string) {
     });
   }
 
-  const providerConfig = getProviderConfig(provider);
-  const baseURL = getConfiguredBaseUrl(provider) ?? providerConfig.baseURL;
+  const baseURL = resolveProviderBaseUrl(provider);
 
   return new ChatOpenAI({
     apiKey: process.env[getProviderApiKeyEnvKey(provider)],
@@ -1292,7 +1333,10 @@ function formatEnvironmentDebug(): string {
     BASETEN_API_KEY_ENV_KEY,
     FIREWORKS_API_KEY_ENV_KEY,
     OPENAI_API_KEY_ENV_KEY,
+    OPENAI_COMPATIBLE_API_KEY_ENV_KEY,
+    OPENAI_COMPATIBLE_BASE_URL_ENV_KEY,
     ANTHROPIC_API_KEY_ENV_KEY,
+    ANTHROPIC_BASE_URL_ENV_KEY,
     OPENROUTER_API_KEY_ENV_KEY,
     OPENAI_COMPATIBLE_API_KEY_ENV_KEY,
     OPENAI_COMPATIBLE_BASE_URL_ENV_KEY,
@@ -1316,7 +1360,11 @@ function formatDebugValue(key: string, value: string | undefined): string {
     return "unset";
   }
 
-  if (key === "LANGCHAIN_ENDPOINT") {
+  if (
+    key === "LANGCHAIN_ENDPOINT" ||
+    key === ANTHROPIC_BASE_URL_ENV_KEY ||
+    key === OPENAI_COMPATIBLE_BASE_URL_ENV_KEY
+  ) {
     return formatUrlDebugValue(value);
   }
 

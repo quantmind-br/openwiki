@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import {
   ANTHROPIC_API_KEY_ENV_KEY,
+  ANTHROPIC_BASE_URL_ENV_KEY,
   ANTHROPIC_COMPATIBLE_API_KEY_ENV_KEY,
   ANTHROPIC_COMPATIBLE_BASE_URL_ENV_KEY,
   BASETEN_API_KEY_ENV_KEY,
@@ -42,6 +43,7 @@ const managedEnvKeys = [
   FIREWORKS_API_KEY_ENV_KEY,
   OPENAI_API_KEY_ENV_KEY,
   ANTHROPIC_API_KEY_ENV_KEY,
+  ANTHROPIC_BASE_URL_ENV_KEY,
   OPENROUTER_API_KEY_ENV_KEY,
   OPENAI_COMPATIBLE_API_KEY_ENV_KEY,
   OPENAI_COMPATIBLE_BASE_URL_ENV_KEY,
@@ -63,6 +65,7 @@ const deprecatedEnvKeys = [
 ];
 
 const baseUrlEnvKeys: Record<string, true> = {
+  [ANTHROPIC_BASE_URL_ENV_KEY]: true,
   [OPENAI_COMPATIBLE_BASE_URL_ENV_KEY]: true,
   [ANTHROPIC_COMPATIBLE_BASE_URL_ENV_KEY]: true,
   [GOOGLE_COMPATIBLE_BASE_URL_ENV_KEY]: true,
@@ -95,6 +98,7 @@ export async function getCredentialDiagnostics(): Promise<
     createCredentialDiagnostic(FIREWORKS_API_KEY_ENV_KEY, fileEnv),
     createCredentialDiagnostic(OPENAI_API_KEY_ENV_KEY, fileEnv),
     createCredentialDiagnostic(ANTHROPIC_API_KEY_ENV_KEY, fileEnv),
+    createCredentialDiagnostic(ANTHROPIC_BASE_URL_ENV_KEY, fileEnv),
     createCredentialDiagnostic(OPENROUTER_API_KEY_ENV_KEY, fileEnv),
     createCredentialDiagnostic(OPENAI_COMPATIBLE_API_KEY_ENV_KEY, fileEnv),
     createCredentialDiagnostic(OPENAI_COMPATIBLE_BASE_URL_ENV_KEY, fileEnv),
@@ -158,12 +162,9 @@ function createCredentialDiagnostic(
     key,
     source,
     length: value.length,
-    preview:
-      key === OPENWIKI_MODEL_ID_ENV_KEY ||
-      key === OPENWIKI_PROVIDER_ENV_KEY ||
-      baseUrlEnvKeys[key] === true
-        ? JSON.stringify(value)
-        : createCredentialPreview(value),
+    preview: isNonSecretDiagnosticKey(key)
+      ? JSON.stringify(value)
+      : createCredentialPreview(value),
     warnings:
       key === OPENWIKI_MODEL_ID_ENV_KEY
         ? getModelWarnings(value)
@@ -192,6 +193,17 @@ function getCredentialSource(
   }
 
   return "unset";
+}
+
+function isNonSecretDiagnosticKey(key: string): boolean {
+  return (
+    key === OPENWIKI_MODEL_ID_ENV_KEY ||
+    key === OPENWIKI_PROVIDER_ENV_KEY ||
+    key === ANTHROPIC_BASE_URL_ENV_KEY ||
+    key === OPENAI_COMPATIBLE_BASE_URL_ENV_KEY ||
+    key === ANTHROPIC_COMPATIBLE_BASE_URL_ENV_KEY ||
+    key === GOOGLE_COMPATIBLE_BASE_URL_ENV_KEY
+  );
 }
 
 function createCredentialPreview(value: string): string {
