@@ -10,8 +10,10 @@ import {
   type ChatOpenAIFields,
 } from "@langchain/openai";
 import { ChatOpenRouter } from "@langchain/openrouter";
+import type { Event as ProtocolEvent } from "@langchain/protocol";
 import { createDeepAgent, LocalShellBackend } from "deepagents";
-import { loadOpenWikiEnv, openWikiEnvDir } from "../env.js";
+import { DEBUG_ENV_KEYS, loadOpenWikiEnv, openWikiEnvDir } from "../env.js";
+import { isFileNotFoundError } from "../fs-errors.js";
 import { createSystemPrompt, createUserPrompt } from "./prompt.js";
 import type {
   OpenWikiCommand,
@@ -20,12 +22,7 @@ import type {
   OpenWikiRunResult,
 } from "./types.js";
 import {
-  ANTHROPIC_API_KEY_ENV_KEY,
   ANTHROPIC_BASE_URL_ENV_KEY,
-  ANTHROPIC_COMPATIBLE_API_KEY_ENV_KEY,
-  ANTHROPIC_COMPATIBLE_BASE_URL_ENV_KEY,
-  BASETEN_API_KEY_ENV_KEY,
-  FIREWORKS_API_KEY_ENV_KEY,
   getConfiguredModelId,
   getDefaultModelId,
   getProviderApiKeyEnvKey,
@@ -33,14 +30,9 @@ import {
   getProviderLabel,
   isValidModelId,
   normalizeModelId,
-  GOOGLE_COMPATIBLE_API_KEY_ENV_KEY,
-  GOOGLE_COMPATIBLE_BASE_URL_ENV_KEY,
-  OPENAI_API_KEY_ENV_KEY,
-  OPENAI_COMPATIBLE_API_KEY_ENV_KEY,
   OPENAI_COMPATIBLE_BASE_URL_ENV_KEY,
   OPENROUTER_API_KEY_ENV_KEY,
   OPENROUTER_BASE_URL,
-  OPENROUTER_FALLBACK_MODEL_IDS,
   OPENWIKI_MODEL_ID_ENV_KEY,
   OPENWIKI_PROVIDER_ENV_KEY,
   providerRequiresBaseUrl,
@@ -187,6 +179,22 @@ async function runOpenWikiAgentWithModelFallbacks(
     : new Error("OpenWiki run failed after model fallback attempts.");
 }
 
+function createAttemptOptions(
+  options: OpenWikiRunOptions,
+  attemptIndex: number,
+): OpenWikiRunOptions {
+  if (attemptIndex === 0) {
+    return options;
+  }
+
+  return {
+    ...options,
+    threadId: options.threadId
+      ? `${options.threadId}-retry-${attemptIndex}`
+      : undefined,
+  };
+}
+
 async function runOpenWikiAgentCore(
   command: OpenWikiCommand,
   cwd: string,
@@ -199,16 +207,8 @@ async function runOpenWikiAgentCore(
   const openWikiSnapshotBefore =
     command === "chat" ? null : await createOpenWikiContentSnapshot(cwd);
   emitDebug(options, "openwiki.snapshot=created");
-  const model = await createModel(provider, modelId);
+  const model = createModel(provider, modelId);
   emitDebug(options, `model.provider=${provider}`);
-  if (provider === "openrouter") {
-    emitDebug(
-      options,
-      `openrouter.route=fallback models=${JSON.stringify(
-        createModelRoute(provider, modelId),
-      )}`,
-    );
-  }
   emitDebug(options, "model=initialized");
   const checkpointer = await createCheckpointer();
   emitDebug(options, `checkpointer=${formatUrlDebugValue(checkpointPath)}`);
@@ -237,15 +237,14 @@ async function runOpenWikiAgentCore(
     ],
   };
 
-  emitDebug(options, "stream=opening modes=messages,tools subgraphs=true");
-  const stream = await agent.stream(input, {
+  emitDebug(options, "stream=opening protocol=events version=v3");
+  const stream = await agent.streamEvents(input, {
     configurable: {
       thread_id: threadId,
     },
-    streamMode: ["messages", "tools"],
-    subgraphs: true,
+    version: "v3",
   });
-  emitDebug(options, "stream=started modes=messages,tools subgraphs=true");
+  emitDebug(options, "stream=started protocol=events version=v3");
 
   let unhandledChunkCount = 0;
 
@@ -254,7 +253,11 @@ async function runOpenWikiAgentCore(
 
     if (event) {
       options.onEvent?.(event);
-    } else if (options.debug && unhandledChunkCount < 3) {
+    } else if (
+      options.debug &&
+      !isProtocolStreamEvent(chunk) &&
+      unhandledChunkCount < 3
+    ) {
       emitDebug(
         options,
         `stream.unhandledChunk ${describeStreamChunkShape(chunk)}`,
@@ -283,22 +286,6 @@ async function runOpenWikiAgentCore(
   return {
     command,
     model: modelId,
-  };
-}
-
-function createAttemptOptions(
-  options: OpenWikiRunOptions,
-  attemptIndex: number,
-): OpenWikiRunOptions {
-  if (attemptIndex === 0) {
-    return options;
-  }
-
-  return {
-    ...options,
-    threadId: options.threadId
-      ? `${options.threadId}-retry-${attemptIndex}`
-      : undefined,
   };
 }
 
@@ -377,14 +364,6 @@ function emitDebug(options: OpenWikiRunOptions, message: string): void {
   });
 }
 
-function isFileNotFoundError(error: unknown): boolean {
-  return (
-    error instanceof Error &&
-    "code" in error &&
-    (error as NodeJS.ErrnoException).code === "ENOENT"
-  );
-}
-
 function ensureProviderCredentials(provider: OpenWikiProvider): void {
   const apiKeyEnvKey = getProviderApiKeyEnvKey(provider);
 
@@ -453,7 +432,7 @@ function resolveMaxOutputTokens(): number {
     : DEFAULT_MAX_OUTPUT_TOKENS;
 }
 
-async function createModel(provider: OpenWikiProvider, modelId: string) {
+function createModel(provider: OpenWikiProvider, modelId: string) {
   if (provider === "anthropic" || provider === "anthropic-compatible") {
     const baseURL = resolveProviderBaseUrl(provider);
 
@@ -475,14 +454,10 @@ async function createModel(provider: OpenWikiProvider, modelId: string) {
   }
 
   if (provider === "openrouter") {
-    const models = createModelRoute(provider, modelId);
-
     return new ChatOpenRouter({
       apiKey: process.env[OPENROUTER_API_KEY_ENV_KEY],
       baseURL: OPENROUTER_BASE_URL,
       model: modelId,
-      models,
-      route: "fallback",
       siteName: "OpenWiki",
     });
   }
@@ -503,6 +478,7 @@ async function createModel(provider: OpenWikiProvider, modelId: string) {
       // A fully user-supplied compatible endpoint may 400 on the
       // `stream_options` field that some proxies/servers do not implement.
       ...(provider === "openai-compatible" ? { streamUsage: false } : {}),
+      ...(isOpenAI ? { useResponsesApi: true } : {}),
       configuration: {
         ...(baseURL ? { baseURL } : {}),
         fetch: (async (input, init) => {
@@ -513,6 +489,37 @@ async function createModel(provider: OpenWikiProvider, modelId: string) {
       },
     },
     !isOpenAI,
+  );
+}
+
+const OPENROUTER_FALLBACK_MODEL_IDS = [
+  "openai/gpt-5.4-mini",
+  "anthropic/claude-sonnet-5",
+];
+
+function createModelRoute(
+  provider: OpenWikiProvider,
+  modelId: string,
+): string[] {
+  if (provider !== "openrouter") {
+    return [modelId];
+  }
+
+  return Array.from(new Set([modelId, ...OPENROUTER_FALLBACK_MODEL_IDS]));
+}
+
+function shouldRetryOpenRouterServerError(
+  failure: OpenRouterFetchFailure | null,
+  attemptIndex: number,
+  attemptCount: number,
+): boolean {
+  const status = failure?.response?.status;
+
+  return (
+    attemptIndex < attemptCount - 1 &&
+    typeof status === "number" &&
+    status >= 500 &&
+    status < 600
   );
 }
 
@@ -602,122 +609,42 @@ function stripJsonSchemaMetadata(value: unknown): void {
   }
 }
 
-function createModelRoute(
-  provider: OpenWikiProvider,
-  modelId: string,
-): string[] {
-  if (provider !== "openrouter") {
-    return [modelId];
-  }
-
-  return Array.from(new Set([modelId, ...OPENROUTER_FALLBACK_MODEL_IDS]));
-}
-
-function shouldRetryOpenRouterServerError(
-  failure: OpenRouterFetchFailure | null,
-  attemptIndex: number,
-  attemptCount: number,
-): boolean {
-  const status = failure?.response?.status;
-
-  return (
-    attemptIndex < attemptCount - 1 &&
-    typeof status === "number" &&
-    status >= 500 &&
-    status < 600
-  );
-}
-
-type NormalizedStreamEvent = {
-  isSubgraph: boolean;
-  mode: string;
-  payload: unknown;
-};
-
 function parseStreamEvent(chunk: unknown): OpenWikiRunEvent | null {
-  const streamEvent = normalizeStreamEvent(chunk);
-
-  if (!streamEvent) {
+  if (!isProtocolStreamEvent(chunk)) {
     return null;
   }
 
-  if (streamEvent.mode === "messages") {
-    const text = extractMessageText(streamEvent.payload);
+  if (chunk.method === "messages") {
+    const text = extractMessageText(chunk.params.data);
 
     return text.length > 0
       ? {
-          source: streamEvent.isSubgraph ? "subgraph" : "main",
+          source: isSubgraphProtocolEvent(chunk) ? "subgraph" : "main",
           type: "text",
           text,
         }
       : null;
   }
 
-  if (streamEvent.mode === "tools") {
-    return parseToolStreamEvent(streamEvent.payload);
+  if (chunk.method === "tools") {
+    return parseToolStreamEvent(chunk.params.data);
   }
 
   return null;
 }
 
-function normalizeStreamEvent(chunk: unknown): NormalizedStreamEvent | null {
-  if (Array.isArray(chunk)) {
-    if (chunk.length < 2) {
-      return null;
-    }
-
-    const [mode, payload] = normalizeStreamChunk(chunk);
-
-    return typeof mode === "string"
-      ? {
-          isSubgraph: isSubgraphStreamChunk(chunk),
-          mode,
-          payload,
-        }
-      : null;
-  }
-
-  if (!isRecord(chunk)) {
-    return null;
-  }
-
-  const toolEvent = getStringRecordValue(chunk, "event");
-
-  if (toolEvent?.startsWith("on_tool_")) {
-    return {
-      isSubgraph: false,
-      mode: "tools",
-      payload: chunk,
-    };
-  }
-
-  const method = getStringRecordValue(chunk, "method");
-
-  if (!method) {
-    return null;
-  }
-
-  return {
-    isSubgraph: false,
-    mode: method,
-    payload: getProtocolEventPayload(chunk),
-  };
+function isProtocolStreamEvent(value: unknown): value is ProtocolEvent {
+  return (
+    isRecord(value) &&
+    value.type === "event" &&
+    typeof value.method === "string" &&
+    isRecord(value.params) &&
+    "data" in value.params
+  );
 }
 
-function normalizeStreamChunk(chunk: unknown[]): [unknown, unknown] {
-  if (Array.isArray(chunk[0]) && chunk.length >= 3) {
-    return [chunk[1], chunk[2]];
-  }
-
-  return [chunk[0], chunk[1]];
-}
-
-function isSubgraphStreamChunk(chunk: unknown[]): boolean {
-  if (!Array.isArray(chunk[0]) || chunk.length < 3) {
-    return false;
-  }
-
-  return chunk[0].length > 1;
+function isSubgraphProtocolEvent(event: ProtocolEvent): boolean {
+  return event.params.namespace.length > 1;
 }
 
 function extractMessageText(payload: unknown): string {
@@ -988,7 +915,7 @@ function getMessageRole(value: Record<string, unknown>): string | null {
   }
 
   try {
-    const role = getType.call(value);
+    const role: unknown = getType.call(value);
 
     return isMessageRole(role) ? role : null;
   } catch {
@@ -1022,24 +949,6 @@ function isMessageRole(value: unknown): value is string {
     value === "system" ||
     value === "tool"
   );
-}
-
-function getProtocolEventPayload(event: Record<string, unknown>): unknown {
-  const params = event.params;
-
-  if (isRecord(params) && "data" in params) {
-    return params.data;
-  }
-
-  if ("data" in event) {
-    return event.data;
-  }
-
-  if ("payload" in event) {
-    return event.payload;
-  }
-
-  return event;
 }
 
 function parseToolStreamEvent(payload: unknown): OpenWikiRunEvent | null {
@@ -1363,7 +1272,7 @@ function getOpenRouterMessageChars(messages: unknown): number | undefined {
     return undefined;
   }
 
-  return messages.reduce((total, message) => {
+  return messages.reduce<number>((total, message) => {
     if (!isRecord(message)) {
       return total;
     }
@@ -1378,7 +1287,7 @@ function countMessageContentChars(content: unknown): number {
   }
 
   if (Array.isArray(content)) {
-    return content.reduce(
+    return content.reduce<number>(
       (total, block) => total + countMessageContentChars(block),
       0,
     );
@@ -1412,7 +1321,7 @@ async function readResponseBodyPreview(response: Response): Promise<string> {
   }
 }
 
-function sanitizeOpenRouterResponseBody(body: string): string {
+export function sanitizeOpenRouterResponseBody(body: string): string {
   return body.replace(
     /"([^"]*(?:api[-_]?key|authorization|bearer|password|secret|token|user_id)[^"]*)"\s*:\s*"[^"]*"/giu,
     (_, key: string) => `${JSON.stringify(key)}:"[REDACTED]"`,
@@ -1449,31 +1358,9 @@ function formatOpenRouterDebugUrl(value: string): string {
 }
 
 function formatEnvironmentDebug(): string {
-  const keys = [
-    OPENWIKI_PROVIDER_ENV_KEY,
-    BASETEN_API_KEY_ENV_KEY,
-    FIREWORKS_API_KEY_ENV_KEY,
-    OPENAI_API_KEY_ENV_KEY,
-    OPENAI_COMPATIBLE_API_KEY_ENV_KEY,
-    OPENAI_COMPATIBLE_BASE_URL_ENV_KEY,
-    ANTHROPIC_API_KEY_ENV_KEY,
-    ANTHROPIC_BASE_URL_ENV_KEY,
-    OPENROUTER_API_KEY_ENV_KEY,
-    OPENAI_COMPATIBLE_API_KEY_ENV_KEY,
-    OPENAI_COMPATIBLE_BASE_URL_ENV_KEY,
-    ANTHROPIC_COMPATIBLE_API_KEY_ENV_KEY,
-    ANTHROPIC_COMPATIBLE_BASE_URL_ENV_KEY,
-    GOOGLE_COMPATIBLE_API_KEY_ENV_KEY,
-    GOOGLE_COMPATIBLE_BASE_URL_ENV_KEY,
-    OPENWIKI_MODEL_ID_ENV_KEY,
-    "LANGCHAIN_TRACING_V2",
-    "LANGCHAIN_PROJECT",
-    "LANGCHAIN_ENDPOINT",
-  ];
-
-  return keys
-    .map((key) => `${key}:${formatDebugValue(key, process.env[key])}`)
-    .join(" ");
+  return DEBUG_ENV_KEYS.map(
+    (key) => `${key}:${formatDebugValue(key, process.env[key])}`,
+  ).join(" ");
 }
 
 function formatDebugValue(key: string, value: string | undefined): string {
