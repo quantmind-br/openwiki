@@ -96,6 +96,16 @@ OPENAI_COMPATIBLE_BASE_URL=https://your-gateway.example.com/v1
 OPENWIKI_MODEL_ID=your-gateway-model-name
 ```
 
+For maximum compatibility, this provider always uses the Chat Completions API
+(never the Responses API) and sanitizes each tool-call request so strict servers
+accept it. Output is capped at 32000 tokens so large tool-call arguments are not
+truncated mid-JSON; if your endpoint has a smaller context window, lower it with
+`OPENWIKI_MAX_OUTPUT_TOKENS`:
+
+```bash
+OPENWIKI_MAX_OUTPUT_TOKENS=8192
+```
+
 ### Anthropic-compatible and Google-compatible endpoints
 
 `anthropic-compatible` and `google-compatible` work the same way — set the

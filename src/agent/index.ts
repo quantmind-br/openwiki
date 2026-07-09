@@ -4,7 +4,11 @@ import path from "node:path";
 import { ChatAnthropic } from "@langchain/anthropic";
 import { ChatGoogleGenerativeAI } from "@langchain/google-genai";
 import { SqliteSaver } from "@langchain/langgraph-checkpoint-sqlite";
-import { ChatOpenAI } from "@langchain/openai";
+import {
+  ChatOpenAI,
+  type ChatOpenAICallOptions,
+  type ChatOpenAIFields,
+} from "@langchain/openai";
 import { ChatOpenRouter } from "@langchain/openrouter";
 import { createDeepAgent, LocalShellBackend } from "deepagents";
 import { loadOpenWikiEnv, openWikiEnvDir } from "../env.js";
@@ -435,12 +439,27 @@ function resolveModelId(
   return modelId;
 }
 
+// Non-Claude models served through an Anthropic-compatible proxy fall back to
+// ChatAnthropic's 4096-token default. Reasoning models spend part of that budget
+// on thinking, then truncate large write_file tool-call arguments mid-JSON, which
+// LangChain treats as a fatal ToolInputParsingException. Give them enough room.
+const DEFAULT_MAX_OUTPUT_TOKENS = 32000;
+
+function resolveMaxOutputTokens(): number {
+  const raw = process.env.OPENWIKI_MAX_OUTPUT_TOKENS;
+  const parsed = raw ? Number.parseInt(raw, 10) : NaN;
+  return Number.isInteger(parsed) && parsed > 0
+    ? parsed
+    : DEFAULT_MAX_OUTPUT_TOKENS;
+}
+
 async function createModel(provider: OpenWikiProvider, modelId: string) {
   if (provider === "anthropic" || provider === "anthropic-compatible") {
     const baseURL = resolveProviderBaseUrl(provider);
 
     return new ChatAnthropic(modelId, {
       apiKey: process.env[getProviderApiKeyEnvKey(provider)],
+      maxTokens: resolveMaxOutputTokens(),
       ...(baseURL ? { anthropicApiUrl: baseURL } : {}),
     });
   }
@@ -469,16 +488,118 @@ async function createModel(provider: OpenWikiProvider, modelId: string) {
   }
 
   const baseURL = resolveProviderBaseUrl(provider);
+  const isOpenAI = provider === "openai";
 
-  return new ChatOpenAI({
-    apiKey: process.env[getProviderApiKeyEnvKey(provider)],
-    configuration: baseURL
-      ? {
-          baseURL,
-        }
-      : undefined,
-    model: modelId,
-  });
+  // Cap output tokens so large write_file tool-call arguments are not truncated
+  // mid-JSON (LangChain treats a truncated tool call as a fatal
+  // ToolInputParsingException). Force the Chat Completions API for every
+  // compatible provider and strip the JSON Schema `$schema` meta-key that strict
+  // OpenAI-compatible servers reject in tool parameters.
+  return new ChatOpenAICompatible(
+    {
+      apiKey: process.env[getProviderApiKeyEnvKey(provider)],
+      maxTokens: resolveMaxOutputTokens(),
+      model: modelId,
+      // A fully user-supplied compatible endpoint may 400 on the
+      // `stream_options` field that some proxies/servers do not implement.
+      ...(provider === "openai-compatible" ? { streamUsage: false } : {}),
+      configuration: {
+        ...(baseURL ? { baseURL } : {}),
+        fetch: (async (input, init) => {
+          const sanitizedInit = sanitizeToolCallRequestInit(init);
+
+          return globalThis.fetch(input, sanitizedInit ?? init);
+        }) satisfies typeof fetch,
+      },
+    },
+    !isOpenAI,
+  );
+}
+
+// LangChain's ChatOpenAI silently routes some model ids (any containing "codex"
+// or a "*-pro" suffix) to the OpenAI Responses API, whose request shape
+// (`input`/`text`, POST /responses) is unimplemented by most OpenAI-compatible
+// servers. Force the Chat Completions API so tool calling stays on the widely
+// supported /chat/completions contract; the real OpenAI provider keeps the
+// heuristic so its Responses-only models still work.
+class ChatOpenAICompatible extends ChatOpenAI {
+  readonly #fields: ChatOpenAIFields;
+  readonly #forceChatCompletions: boolean;
+
+  constructor(fields: ChatOpenAIFields, forceChatCompletions: boolean) {
+    super(fields);
+    this.#fields = fields;
+    this.#forceChatCompletions = forceChatCompletions;
+  }
+
+  protected override _useResponsesApi(
+    options: this["ParsedCallOptions"] | undefined,
+  ): boolean {
+    if (this.#forceChatCompletions) {
+      return false;
+    }
+
+    return super._useResponsesApi(options);
+  }
+
+  // ChatOpenAI.withConfig() rebuilds a plain `new ChatOpenAI(this.fields)`, and
+  // bindTools() routes through it — dropping this subclass and its forced Chat
+  // Completions routing on the first tool binding. Rebuild the compatible
+  // subclass instead so the override survives binding.
+  override withConfig(config: Partial<ChatOpenAICallOptions>): ChatOpenAI {
+    const configured = new ChatOpenAICompatible(
+      this.#fields,
+      this.#forceChatCompletions,
+    );
+    configured.defaultOptions = { ...this.defaultOptions, ...config };
+
+    return configured;
+  }
+}
+
+// Some OpenAI-compatible servers validate tool schemas strictly and reject the
+// JSON Schema meta-key `$schema` that LangChain emits inside each tool's
+// `parameters`, failing the entire tool-call request. Rewrite the outgoing body
+// to drop it so the payload matches the OpenAI tool schema these servers expect.
+function sanitizeToolCallRequestInit(
+  init: Parameters<typeof fetch>[1],
+): RequestInit | null {
+  if (!init || typeof init.body !== "string") {
+    return null;
+  }
+
+  const body = parseJsonRecord(init.body);
+
+  if (!body || !Array.isArray(body.tools)) {
+    return null;
+  }
+
+  stripJsonSchemaMetadata(body.tools);
+
+  const headers = new Headers(init.headers);
+  headers.delete("content-length");
+
+  return { ...init, body: JSON.stringify(body), headers };
+}
+
+function stripJsonSchemaMetadata(value: unknown): void {
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      stripJsonSchemaMetadata(item);
+    }
+
+    return;
+  }
+
+  if (!isRecord(value)) {
+    return;
+  }
+
+  Reflect.deleteProperty(value, "$schema");
+
+  for (const key of Object.keys(value)) {
+    stripJsonSchemaMetadata(value[key]);
+  }
 }
 
 function createModelRoute(
