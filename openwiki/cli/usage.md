@@ -8,8 +8,7 @@ From `src/commands.ts` and `README.md`, the supported entry patterns are:
 
 - `openwiki` — open the interactive chat UI.
 - `openwiki "message"` — send a chat message immediately, then stay open.
-- `openwiki personal --init [message]` — generate initial local personal brain wiki documentation.
-- `openwiki code --init [message]` — generate initial repository documentation.
+- `openwiki --init [message]` — generate initial OpenWiki documentation.
 - `openwiki --update [message]` — refresh existing OpenWiki documentation.
 - `openwiki -p, --print` — run once and print the final assistant output (non-interactive).
 - `openwiki --modelId <id>` / `--model-id <id>` — choose a model ID for the run.
@@ -20,7 +19,7 @@ The parser rejects incompatible combinations such as `--init` and `--update` tog
 
 ### Auto-exit for init/update
 
-When explicit init (`openwiki personal --init` or `openwiki code --init`) or `--update` is run in a TTY (without `--print`), the CLI starts the run, streams agent output, and **exits automatically on success** (`shouldAutoExitStartupRun` in `src/cli.tsx`). Chat runs and `--print` runs are not affected — chat stays open for follow-ups, and `--print` writes to stdout and exits.
+When `--init` or `--update` is run in a TTY (without `--print`), the CLI starts the run, streams agent output, and **exits automatically on success** (`shouldAutoExitStartupRun` in `src/cli.tsx`). This means `openwiki --init` behaves like a one-shot command while still showing a live UI. Chat runs and `--print` runs are not affected — chat stays open for follow-ups, and `--print` writes to stdout and exits.
 
 ### Non-interactive mode
 
@@ -44,7 +43,7 @@ The UI persists provider and model selection back to `~/.openwiki/.env` through 
 
 The first interactive run can prompt for:
 
-- a **provider** (`OPENWIKI_PROVIDER`) — openai, openrouter, baseten, fireworks, openai-compatible, or anthropic,
+- a **provider** (`OPENWIKI_PROVIDER`) — openrouter, baseten, fireworks, openai, openai-compatible, anthropic, anthropic-compatible, or google-compatible,
 - the **provider API key** (e.g. `OPENROUTER_API_KEY`, `OPENAI_API_KEY`, `OPENAI_COMPATIBLE_API_KEY`, `ANTHROPIC_API_KEY`, `BASETEN_API_KEY`, `FIREWORKS_API_KEY`),
 - a **base URL** for providers that require one (the openai-compatible provider prompts for `OPENAI_COMPATIBLE_BASE_URL`),
 - a **model ID** stored as `OPENWIKI_MODEL_ID` — chosen from the provider's model list or a custom ID,
@@ -60,25 +59,16 @@ Providers and their model options are defined in `PROVIDER_CONFIGS` in `src/cons
 
 | Provider          | Env key                     | Base URL                                | Models                                                                |
 | ----------------- | --------------------------- | --------------------------------------- | --------------------------------------------------------------------- |
-| openai            | `OPENAI_API_KEY`            | (default)                               | GPT 5.5, GPT 5.4 mini                                                 |
 | openrouter        | `OPENROUTER_API_KEY`        | `https://openrouter.ai/api/v1`          | GLM 5.2, Fusion, Kimi K2.7 Code, Claude Opus/Sonnet, GPT 5.4 mini/5.5 |
 | baseten           | `BASETEN_API_KEY`           | `https://inference.baseten.co/v1`       | GLM 5.2, Kimi K2.7 Code                                               |
 | fireworks         | `FIREWORKS_API_KEY`         | `https://api.fireworks.ai/inference/v1` | GLM 5.2, Kimi K2.7 Code                                               |
+| openai            | `OPENAI_API_KEY`            | (default, Responses API)                | GPT 5.4 mini, GPT 5.5                                                 |
 | openai-compatible | `OPENAI_COMPATIBLE_API_KEY` | `OPENAI_COMPATIBLE_BASE_URL` (required) | custom model ID only                                                  |
 | anthropic         | `ANTHROPIC_API_KEY`         | (default, or `ANTHROPIC_BASE_URL`)      | Haiku, Sonnet, Opus                                                   |
+| anthropic-compatible | `ANTHROPIC_COMPATIBLE_API_KEY` | `ANTHROPIC_COMPATIBLE_BASE_URL` (required) | custom model ID only                                              |
+| google-compatible | `GOOGLE_COMPATIBLE_API_KEY` | `GOOGLE_COMPATIBLE_BASE_URL` (required) | custom model ID only                                                  |
 
-The default provider is `openai`, and the default model is `gpt-5.5`. `resolveConfiguredProvider()` picks the provider from `OPENWIKI_PROVIDER`, then falls back to the first configured provider API key in this order: OpenAI, OpenAI-compatible, OpenRouter, Anthropic, Baseten, Fireworks, and finally `DEFAULT_PROVIDER`.
-
-### Provider retry attempts
-
-Set `OPENWIKI_PROVIDER_RETRY_ATTEMPTS` to override the number of retries after
-the first provider request. The value must be a positive integer:
-
-```bash
-OPENWIKI_PROVIDER_RETRY_ATTEMPTS=3
-```
-
-If the value is unset, OpenWiki defaults to 3 retries.
+The default provider is `openrouter`. `resolveConfiguredProvider()` picks the provider from `OPENWIKI_PROVIDER`, falling back to openrouter if `OPENROUTER_API_KEY` is set, then to `DEFAULT_PROVIDER`.
 
 ### Alternative base URLs
 
@@ -106,6 +96,55 @@ OPENAI_COMPATIBLE_API_KEY=<gateway key>
 OPENAI_COMPATIBLE_BASE_URL=https://<gateway>/v1
 OPENWIKI_MODEL_ID=<model name the gateway exposes>
 ```
+
+For maximum compatibility with strict servers, this provider always uses the
+Chat Completions API (never the Responses API) and sanitizes each tool-call
+request to remove the JSON Schema `$schema` meta-key that some servers reject.
+It also disables `stream_usage` in the request body, which some proxies do not
+support. Output is capped to prevent large `write_file` tool-call arguments from
+being truncated mid-JSON; the cap is controlled by `OPENWIKI_MAX_OUTPUT_TOKENS`:
+
+```bash
+OPENWIKI_MAX_OUTPUT_TOKENS=8192
+```
+
+The default is 32,000 tokens. Lower it if your endpoint has a smaller context
+window.
+
+### Anthropic-compatible provider
+
+The `anthropic-compatible` provider targets any Anthropic-compatible endpoint
+(for example a self-hosted or proxied gateway). It has no default endpoint, so
+`ANTHROPIC_COMPATIBLE_BASE_URL` is **required**. The API key is sent via
+`ANTHROPIC_COMPATIBLE_API_KEY` (use any placeholder value if the endpoint does
+not require auth).
+
+```bash
+OPENWIKI_PROVIDER=anthropic-compatible
+ANTHROPIC_COMPATIBLE_API_KEY=<gateway key>
+ANTHROPIC_COMPATIBLE_BASE_URL=https://<gateway>/anthropic
+OPENWIKI_MODEL_ID=<model name the gateway exposes>
+```
+
+### Google-compatible provider
+
+The `google-compatible` provider targets Google Generative AI-compatible
+endpoints via a required `GOOGLE_COMPATIBLE_BASE_URL`. The API key is sent via
+`GOOGLE_COMPATIBLE_API_KEY`.
+
+```bash
+OPENWIKI_PROVIDER=google-compatible
+GOOGLE_COMPATIBLE_API_KEY=<gateway key>
+GOOGLE_COMPATIBLE_BASE_URL=https://<gateway>/v1
+OPENWIKI_MODEL_ID=<model name the gateway exposes>
+```
+
+### Output token cap
+
+All model providers respect `OPENWIKI_MAX_OUTPUT_TOKENS` to cap the number of
+output tokens. This prevents large tool-call arguments (notably `write_file`
+payloads) from being truncated mid-JSON, which LangChain treats as a fatal
+`ToolInputParsingException`. The default is 32,000 tokens.
 
 Base URLs are resolved by `resolveProviderBaseUrl()` in `src/constants.ts`, which
 prefers a provider's `baseUrlEnvKey` override over the built-in default.

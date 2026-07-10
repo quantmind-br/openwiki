@@ -4,13 +4,16 @@ OpenWiki has a small but layered architecture:
 
 1. `src/cli.tsx` provides the interactive terminal application and orchestrates runs, including auto-exit for init/update.
 2. `src/commands.ts` parses argv and defines help text and supported options.
-3. `src/credentials.tsx` manages interactive onboarding for provider selection, API keys, model selection, and optional LangSmith tracing.
-4. `src/env.ts` reads and writes `~/.openwiki/.env` and surfaces credential diagnostics for all supported providers.
-5. `src/agent/index.ts` runs the documentation agent, resolves the provider, creates the appropriate model client, collects Git context, and writes update metadata.
-6. `src/agent/prompt.ts` builds the system and user prompts that tell the model how to behave.
-7. `src/agent/utils.ts` gathers Git evidence, computes an OpenWiki content snapshot, and records `.last-update.json` after successful init/update runs.
-8. `src/constants.ts` centralizes provider configs, model options, environment keys, validation helpers, and the wiki directory names.
-9. `src/agent/types.ts` defines shared types: `OpenWikiCommand`, `RunContext`, `UpdateMetadata`, and run option/event interfaces.
+3. `src/startup.ts` resolves the startup command, handling non-TTY credential checks and update no-op detection before the UI renders.
+4. `src/credentials.tsx` manages interactive onboarding for provider selection, API keys, base URLs, model selection, and optional LangSmith tracing.
+5. `src/env.ts` reads and writes `~/.openwiki/.env` and surfaces credential diagnostics for all supported providers. Diagnostics and debug-dump key lists are derived from `MANAGED_ENV_KEYS` so they stay in sync as new keys are added.
+6. `src/agent/index.ts` runs the documentation agent, resolves the provider, creates the appropriate model client (including the `ChatOpenAICompatible` subclass with tool-call hardening), collects Git context, performs update no-op detection, and writes update metadata.
+7. `src/agent/prompt.ts` builds the system and user prompts that tell the model how to behave.
+8. `src/agent/utils.ts` gathers Git evidence, runs update no-op detection (`getUpdateNoopStatus`), computes an OpenWiki content snapshot, and records `.last-update.json` after successful init/update runs.
+9. `src/constants.ts` centralizes provider configs, model options, environment keys, validation helpers (including `baseUrlEnvKey`, `requiresBaseUrl`), and the wiki directory names.
+10. `src/agent/types.ts` defines shared types: `OpenWikiCommand`, `RunContext`, `UpdateMetadata`, and run option/event interfaces.
+11. `src/diagnostics.ts` provides error-message helpers (`getErrorMessage`, `sanitizeDiagnosticText`) extracted from the CLI layer.
+12. `src/fs-errors.ts` provides reusable filesystem error classifiers (`isFileNotFoundError`, `isExpectedSnapshotRaceError`).
 
 ## Runtime shape
 
@@ -40,10 +43,11 @@ The agent runtime resolves the provider via `resolveConfiguredProvider()` in `sr
 
 Model creation branches by provider in `src/agent/index.ts` (`createModel`):
 
-- **anthropic** → `ChatAnthropic` with the Anthropic API key.
-- **openrouter** → `ChatOpenRouter` with the selected model ID.
+- **anthropic / anthropic-compatible** → `ChatAnthropic` with API key, `maxTokens` (from `OPENWIKI_MAX_OUTPUT_TOKENS`, default 32,000), and optional `anthropicApiUrl` from the provider's base URL env var.
+- **openrouter** → `ChatOpenRouter` with the selected model ID (no fallback routing).
 - **openai** → `ChatOpenAI` with `useResponsesApi: true`.
-- **baseten / fireworks / openai-compatible** → `ChatOpenAI` with the provider's API key and optional custom `baseURL` from `PROVIDER_CONFIGS`.
+- **google-compatible** → `ChatGoogleGenerativeAI` with API key and optional `baseUrl`.
+- **baseten / fireworks / openai-compatible** → `ChatOpenAICompatible` subclass with the provider's API key, `maxTokens`, base URL, and tool-call hardening (forced Chat Completions, `$schema` stripping via `sanitizeToolCallRequestInit()`, `streamUsage: false` for the `openai-compatible` provider).
 
 ### DeepAgents backend
 
@@ -85,6 +89,7 @@ The current design reflects a documentation product rather than a general-purpos
 - `openwiki/` in the target repository is both the docs output location and the metadata location for `.last-update.json`.
 - When adding a provider, update `managedEnvKeys` in `src/env.ts` so diagnostics and env formatting cover the new key.
 - The content-snapshot logic excludes `.last-update.json`; if new metadata files are added under `openwiki/`, decide whether they should be excluded too.
+- The update no-op check (`getUpdateNoopStatus` in `src/agent/utils.ts`) runs before the agent starts. The startup bypass logic in `src/startup.ts` must be kept in sync with the agent's own no-op check.
 
 ## Source map
 
