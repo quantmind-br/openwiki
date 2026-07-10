@@ -6,3 +6,17 @@ coverage/
 *.tgz
 .DS_Store
 .worktrees/
+
+.env
+.env.*
+!.env.example
+credentials.json
+token.json
+*.pem
+*.key
+*.crt
+*.p12
+*.pfx
+*.jks
+
+large_tool_results/
