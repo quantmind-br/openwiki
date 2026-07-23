@@ -1,3 +1,10 @@
+---
+type: Technical documentation
+title: Agent workflow
+description: Explains the OpenWiki documentation agent's command flow, provider and model setup, prompting rules, and update metadata behavior. Documents the agent's Git-grounded workflow, content snapshot safeguards, and source implementation map for maintaining agent behavior.
+tags: [agent, workflow, documentation, providers, update-metadata]
+---
+
 # Agent workflow
 
 The documentation agent is implemented in `src/agent/`. It takes a command (`chat`, `init`, or `update`), gathers repository context, builds prompts, runs a DeepAgents session, and records successful update metadata — but only if the documentation content actually changed.
@@ -7,16 +14,15 @@ The documentation agent is implemented in `src/agent/`. It takes a command (`cha
 `src/agent/index.ts` follows this sequence for non-chat runs:
 
 1. Load `~/.openwiki/.env` into `process.env`.
-2. (Update only) Check for no-op: if no user message was provided, `getUpdateNoopStatus()` inspects the git HEAD and worktree for meaningful changes since the last recorded update. If none are found, the agent run is skipped entirely.
-3. Resolve the provider via `resolveConfiguredProvider()` and ensure the provider's API key and base URL (if required) are configured via `ensureProviderCredentials()` and `ensureProviderBaseUrl()`.
-4. Resolve the model ID from CLI input, `OPENWIKI_MODEL_ID`, or the provider's default model.
-5. Create a run context from Git state and prior update metadata.
-6. Snapshot the current `openwiki/` content hash (before the run).
-7. Build the system prompt and user prompt.
-8. Create the provider-specific model client (`ChatAnthropic`, `ChatGoogleGenerativeAI`, `ChatOpenRouter`, or the `ChatOpenAICompatible` subclass).
-9. Create a DeepAgents `LocalShellBackend` rooted at the repository with a SQLite checkpointer.
-10. Stream events back to the CLI using `agent.streamEvents()` with the protocol v3 format.
-11. For `init` and `update`, compare the post-run content snapshot to the pre-run snapshot. Write `openwiki/.last-update.json` **only if the content changed**.
+2. Resolve the provider via `resolveConfiguredProvider()` and ensure the provider's API key exists.
+3. Resolve the model ID from CLI input, `OPENWIKI_MODEL_ID`, or the provider's default model.
+4. Create a run context from Git state and prior update metadata.
+5. Snapshot the current `openwiki/` content hash (before the run).
+6. Build the system prompt and user prompt.
+7. Create the provider-specific model client (`ChatAnthropic`, `ChatOpenRouter`, or `ChatOpenAI`).
+8. Create a DeepAgents `LocalShellBackend` rooted at the repository with a SQLite checkpointer.
+9. Stream messages and tool events back to the CLI.
+10. For `init` and `update`, compare the post-run content snapshot to the pre-run snapshot. Write `openwiki/.last-update.json` **only if the content changed**.
 
 Chat runs skip metadata writes entirely.
 
@@ -24,26 +30,16 @@ Chat runs skip metadata writes entirely.
 
 `createModel()` in `src/agent/index.ts` branches by provider:
 
-- **anthropic** / **anthropic-compatible**: `new ChatAnthropic(modelId, { apiKey, maxTokens, anthropicApiUrl? })` — uses `@langchain/anthropic`. When `ANTHROPIC_BASE_URL` (or `ANTHROPIC_COMPATIBLE_BASE_URL`) is set, the resolved alternative base URL is passed as `anthropicApiUrl`. The `maxTokens` parameter is set from `OPENWIKI_MAX_OUTPUT_TOKENS` (default 32,000) to prevent large tool-call arguments from being truncated mid-JSON.
-- **openrouter**: `new ChatOpenRouter({ apiKey, baseURL, model, siteName: "OpenWiki" })` — uses the selected OpenRouter model directly. OpenRouter no longer uses fallback routing; the agent uses only the selected model.
+- **gemini**: `new ChatGoogle({ apiKey, model, platformType: "gai" })` — uses the Gemini API key against Google AI Studio. Includes Gemini 3.x thought-signature round-trip options.
+- **gemini-enterprise**: calls `createGeminiEnterpriseModel()`, which routes by model family via `resolveVertexSurface()` in `src/agent/vertex-surface.ts`. Claude models → `ChatAnthropic` with a custom `AnthropicVertex` client (`@anthropic-ai/vertex-sdk`, ADC-authenticated, env neutralized around the constructor so a stray `ANTHROPIC_API_KEY` cannot clobber the Google OAuth token). Partner/open-weight models (Llama, Mistral, DeepSeek, Qwen) → `ChatOpenAI` against Vertex's OpenAI-compatible MaaS endpoint with a per-request ADC auth fetch. Gemini/Gemma models → `ChatGoogle` with ADC and `apiKey: ""` to block `GOOGLE_API_KEY` fallback. Auth is uniform Google ADC; `GOOGLE_CLOUD_PROJECT` is required and `GOOGLE_CLOUD_LOCATION` is optional (defaults to `global`).
+- **anthropic**: `new ChatAnthropic(modelId, { apiKey, anthropicApiUrl? })` — uses `@langchain/anthropic` directly. When `ANTHROPIC_BASE_URL` is set, the resolved alternative base URL is passed as `anthropicApiUrl` so requests can be routed to a self-hosted or proxied Anthropic-compatible endpoint instead of the default API.
+- **openai-chatgpt**: `new ChatOpenAI({ apiKey: tokens.access, model, useResponsesApi: true, zdrEnabled: true, streaming: true, configuration: { baseURL: CODEX_RESPONSES_BASE_URL, defaultHeaders, fetch } })` — uses ChatGPT OAuth tokens instead of an API key. Tokens are refreshed before model creation via `ensureFreshChatGptTokens()` in `src/agent/openai-chatgpt-oauth.ts`. The Codex backend requires `store: false` (`zdrEnabled`) and streaming for all requests. If tokens are missing, the run aborts with a clear message directing the user to sign in.
+- **openrouter**: `new ChatOpenRouter({ apiKey, baseURL, model, siteName: "OpenWiki" })` — uses the selected OpenRouter model directly.
+- **bedrock**: `new ChatBedrockConverse({ credentials: { accessKeyId, secretAccessKey }, model, region })` — uses `@langchain/aws` Bedrock Converse API with AWS credentials and a required region.
 - **openai**: `new ChatOpenAI({ apiKey, model, useResponsesApi: true })` — uses OpenAI's Responses API for official OpenAI calls.
-- **baseten / fireworks**: `new ChatOpenAICompatible({ apiKey, maxTokens, model, configuration: { baseURL?, fetch } })` — uses the `ChatOpenAICompatible` subclass with tool-call hardening (see below).
-- **openai-compatible**: `new ChatOpenAICompatible({ apiKey, maxTokens, model, configuration: { baseURL, fetch }, streamUsage: false })` — forces Chat Completions API (never Responses API), disables `streamUsage` in the request body, and sanitizes each tool-call request to remove the JSON Schema `$schema` meta-key that strict servers reject.
-- **google-compatible**: `new ChatGoogleGenerativeAI({ apiKey, model, baseUrl? })` — uses `@langchain/google-genai` with a user-supplied base URL via `GOOGLE_COMPATIBLE_BASE_URL`.
+- **baseten / fireworks / nebius / nvidia / openai-compatible**: `new ChatOpenAI({ apiKey, configuration: { baseURL? }, model })` — OpenAI-compatible clients using the provider's base URL when configured. The `openai-compatible` provider has no default endpoint; its base URL is user-supplied via `OPENAI_COMPATIBLE_BASE_URL` and required (`requiresBaseUrl: true`), which lets OpenWiki target any OpenAI-compatible gateway (for example a LiteLLM gateway fronting upstream providers).
 
-Base URLs are resolved through `resolveProviderBaseUrl()` in `src/constants.ts`, which prefers a provider's alternative base URL environment variable (`baseUrlEnvKey`) over the built-in default before falling back to the SDK's own default endpoint. Providers marked `requiresBaseUrl` are validated at startup by `ensureProviderBaseUrl()`, and credential/URL validation is unified in `ensureProviderCredentials()`.
-
-### Tools and JSON schema sanitization
-
-For all providers routed through `ChatOpenAI` (baseten, fireworks, openai-compatible), the agent uses a `ChatOpenAICompatible` subclass that overrides two behaviors:
-
-1. **Force Chat Completions**: `_useResponsesApi()` always returns `false` so requests stay on the widely supported `/chat/completions` contract.
-2. **JSON Schema meta-key stripping**: the `fetch` wrapper calls `sanitizeToolCallRequestInit()` to remove the `$schema` meta-key from tool parameters before sending, because some OpenAI-compatible servers reject it.
-3. **Subclass preservation**: `withConfig()` rebuilds the compatible subclass so the overrides survive tool binding (which LangChain routes through `withConfig()`).
-
-### Output token cap
-
-All model providers respect `OPENWIKI_MAX_OUTPUT_TOKENS` (default 32,000, set via `resolveMaxOutputTokens()`). This cap prevents large `write_file` tool-call arguments from being truncated mid-JSON, which LangChain treats as a fatal `ToolInputParsingException`.
+Base URLs are resolved through `resolveProviderBaseUrl()` in `src/constants.ts`, which prefers a provider's alternative base URL environment variable (`baseUrlEnvKey`) over the built-in default before falling back to the SDK's own default endpoint. Providers marked `requiresBaseUrl` are validated at startup by `ensureProviderBaseUrl()`.
 
 Provider retry attempts are resolved through `resolveProviderRetryAttempts()` and passed to the LangChain model client's `maxRetries` option. The value is the number of retries after the first provider request; unset values default to 3 retries.
 
@@ -137,10 +133,8 @@ The agent is not just a generic chat wrapper. It is intentionally constrained so
 - Be careful with `.last-update.json` semantics, because update runs use it to decide what changed since the previous successful run.
 - The content-snapshot check means a no-op update will not update metadata. If you change the snapshot logic, ensure `.last-update.json` is still excluded.
 - Credential loading happens before model resolution; changes there affect both onboarding and agent startup.
-- When adding a provider, add a branch in `createModel()` and ensure the API key env key is checked in `ensureProviderCredentials()`.
-- The DeepAgents backend is configured with `virtualMode: true`, which is important for documentation-only behavior.
-- The update no-op check (`getUpdateNoopStatus`) runs before credential loading in the update path. Changing the no-op logic must account for the `canSkipCleanUpdateBeforeCredentials` bypass in `src/startup.ts`.
-- `ensureProviderCredentials()` now validates both the API key and the base URL. Providers with `requiresBaseUrl: true` fail startup if the base URL is unset.
+- When adding a provider, add a branch in `createModel()` and ensure the API key env key is checked in `ensureProviderKey()`. OAuth-based providers (like `openai-chatgpt`) skip `ensureProviderKey()` and instead require a token refresh step before `createModel()` is called. Providers without an API key (like `gemini-enterprise`) declare their required env keys (e.g. `projectEnvKey`) in `PROVIDER_CONFIGS` and are gated by `getMissingProviderEnvKey()` instead.
+- The DeepAgents backend is configured with `virtualMode: true`, which is important for documentation-only behavior. The custom `OpenWikiLocalShellBackend` in `src/agent/docs-only-backend.ts` adds docs-only write guards that restrict writes to the `openwiki/` directory in docs-only mode.
 
 ## Source map
 
@@ -148,6 +142,8 @@ The agent is not just a generic chat wrapper. It is intentionally constrained so
 - `src/agent/prompt.ts`
 - `src/agent/utils.ts`
 - `src/agent/types.ts`
+- `src/agent/docs-only-backend.ts`
+- `src/agent/openai-chatgpt-oauth.ts`
 - `src/constants.ts`
 - `src/env.ts`
 - Git evidence: commits `ceded10`, `f89b05d`, `dfa73cc`, `a82759f`, `0fa1430`

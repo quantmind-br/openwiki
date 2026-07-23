@@ -139,6 +139,7 @@ const definition: ConnectorDefinition = {
     "Fetches Slack conversations, recent messages, and assistant search context with a Slack user token.",
   displayName: "Slack",
   id: "slack",
+  mode: "personal",
   requiredEnv: [OPENWIKI_SLACK_USER_TOKEN_ENV_KEY],
   supportsAgenticDiscovery: false,
 };
@@ -154,16 +155,19 @@ async function ingest(
   options: ConnectorIngestOptions = {},
 ): Promise<ConnectorIngestResult> {
   const runId = createRunId();
-  const config = await readConnectorConfig<SlackConfig>("slack", {
-    assistantSearchQueries: [],
-    conversationScanLimit: 500,
-    conversationTypes: DEFAULT_CONVERSATION_TYPES,
-    enabled: false,
-    maxConversations: 50,
-    messagesPerConversation: 50,
-    myMessagesSearchLimit: 20,
-    streams: DEFAULT_STREAMS,
-  });
+  const config = {
+    ...(await readConnectorConfig<SlackConfig>("slack", {
+      assistantSearchQueries: [],
+      conversationScanLimit: 500,
+      conversationTypes: DEFAULT_CONVERSATION_TYPES,
+      enabled: false,
+      maxConversations: 50,
+      messagesPerConversation: 50,
+      myMessagesSearchLimit: 20,
+      streams: DEFAULT_STREAMS,
+    })),
+    ...((options.connectorConfig ?? {}) as SlackConfig),
+  };
   const state = await readConnectorState("slack");
   const warnings: string[] = [];
   const rawFiles: string[] = [];

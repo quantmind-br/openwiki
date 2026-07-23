@@ -1,19 +1,29 @@
+---
+type: Architecture overview
+title: OpenWiki Architecture Overview
+description: Explains OpenWiki's layered CLI, agent, provider, connector, authentication, and ingestion architecture, including runtime execution and persistence. Identifies core source modules, extension points, and operational considerations for maintaining OpenWiki.
+tags: [architecture, cli, agent, providers, connectors, ingestion]
+---
+
 # Architecture overview
 
 OpenWiki has a small but layered architecture:
 
 1. `src/cli.tsx` provides the interactive terminal application and orchestrates runs, including auto-exit for init/update.
-2. `src/commands.ts` parses argv and defines help text and supported options.
-3. `src/startup.ts` resolves the startup command, handling non-TTY credential checks and update no-op detection before the UI renders.
-4. `src/credentials.tsx` manages interactive onboarding for provider selection, API keys, base URLs, model selection, and optional LangSmith tracing.
-5. `src/env.ts` reads and writes `~/.openwiki/.env` and surfaces credential diagnostics for all supported providers. Diagnostics and debug-dump key lists are derived from `MANAGED_ENV_KEYS` so they stay in sync as new keys are added.
-6. `src/agent/index.ts` runs the documentation agent, resolves the provider, creates the appropriate model client (including the `ChatOpenAICompatible` subclass with tool-call hardening), collects Git context, performs update no-op detection, and writes update metadata.
-7. `src/agent/prompt.ts` builds the system and user prompts that tell the model how to behave.
-8. `src/agent/utils.ts` gathers Git evidence, runs update no-op detection (`getUpdateNoopStatus`), computes an OpenWiki content snapshot, and records `.last-update.json` after successful init/update runs.
-9. `src/constants.ts` centralizes provider configs, model options, environment keys, validation helpers (including `baseUrlEnvKey`, `requiresBaseUrl`), and the wiki directory names.
-10. `src/agent/types.ts` defines shared types: `OpenWikiCommand`, `RunContext`, `UpdateMetadata`, and run option/event interfaces.
-11. `src/diagnostics.ts` provides error-message helpers (`getErrorMessage`, `sanitizeDiagnosticText`) extracted from the CLI layer.
-12. `src/fs-errors.ts` provides reusable filesystem error classifiers (`isFileNotFoundError`, `isExpectedSnapshotRaceError`).
+2. `src/commands.ts` parses argv and defines help text and supported options, including `auth`, `ngrok`, `cron`, and `ingest` subcommands.
+3. `src/credentials.tsx` manages interactive onboarding for provider selection, API keys, model selection, and optional LangSmith tracing.
+4. `src/env.ts` reads and writes `~/.openwiki/.env` and surfaces credential diagnostics for all supported providers.
+5. `src/agent/index.ts` runs the documentation agent, resolves the provider, creates the appropriate model client, collects Git context, and writes update metadata.
+6. `src/agent/prompt.ts` builds the system and user prompts that tell the model how to behave.
+7. `src/agent/utils.ts` gathers Git evidence, computes an OpenWiki content snapshot, and records `.last-update.json` after successful init/update runs.
+8. `src/agent/docs-only-backend.ts` provides `OpenWikiLocalShellBackend`, extending DeepAgents `LocalShellBackend` with docs-only write guards and output-mode awareness.
+9. `src/agent/openai-chatgpt-oauth.ts` implements the ChatGPT OAuth login flow, token persistence, and refresh for the `openai-chatgpt` provider.
+10. `src/auth/` contains the connector OAuth system: `oauth.ts` (generic runner), `providers.ts` (provider configs), `configure.ts` (`openwiki auth configure`), `ngrok.ts` (Slack HTTPS tunnel), `tokens.ts` (refresh/validation), and `types.ts`.
+11. `src/connectors/` contains the connector registry, MCP client/runtime, source-specific ingestion modules (git-repo, gmail, hackernews, slack, web-search, x), and tool definitions exposed to the agent.
+12. `src/ingestion.ts` orchestrates source ingestion runs across configured connectors.
+13. `src/code-mode.ts` handles `openwiki code` setup: creates a GitHub Actions workflow only when it does not already exist (so operator customizations survive `--update` runs), and refreshes AGENTS.md/CLAUDE.md snippets in place.
+14. `src/constants.ts` centralizes provider configs, model options, environment keys, validation helpers, and the wiki directory names.
+15. `src/agent/types.ts` defines shared types: `OpenWikiCommand`, `RunContext`, `UpdateMetadata`, and run option/event interfaces.
 
 ## Runtime shape
 
@@ -38,16 +48,21 @@ For non-chat runs, the agent receives a `RunContext` that includes last-update m
 The agent runtime resolves the provider via `resolveConfiguredProvider()` in `src/constants.ts`:
 
 1. If `OPENWIKI_PROVIDER` is set and valid, use it.
-2. Otherwise, use the first available provider API key in this order: OpenAI, OpenRouter, Anthropic, Baseten, then Fireworks.
-3. Otherwise, fall back to `DEFAULT_PROVIDER` (`openai`) and its default model (`gpt-5.5`).
+2. Otherwise, use the first available provider API key in this order: OpenAI, OpenAI-compatible, OpenRouter, Anthropic, Baseten, Fireworks, Nebius, NVIDIA, then Bedrock.
+3. Otherwise, fall back to `DEFAULT_PROVIDER` (`openai`) and its default model (`gpt-5.6-terra`).
 
 Model creation branches by provider in `src/agent/index.ts` (`createModel`):
 
-- **anthropic / anthropic-compatible** → `ChatAnthropic` with API key, `maxTokens` (from `OPENWIKI_MAX_OUTPUT_TOKENS`, default 32,000), and optional `anthropicApiUrl` from the provider's base URL env var.
-- **openrouter** → `ChatOpenRouter` with the selected model ID (no fallback routing).
+- **gemini** → `ChatGoogle` with `platformType: "gai"` (AI Studio), using the Gemini API key. Includes Gemini 3.x thought-signature round-trip options.
+- **gemini-enterprise** → `createGeminiEnterpriseModel()`, which routes by model family via `resolveVertexSurface()` in `src/agent/vertex-surface.ts`: Claude models use `ChatAnthropic` with a custom `AnthropicVertex` client (`@anthropic-ai/vertex-sdk`), partner/open-weight models use `ChatOpenAI` against Vertex's OpenAI-compatible MaaS endpoint with a per-request ADC auth fetch, and Gemini/Gemma models use `ChatGoogle` with Google ADC (keyless, `apiKey: ""` to block `GOOGLE_API_KEY` fallback). Auth is Google Application Default Credentials; `GOOGLE_CLOUD_PROJECT` is required and `GOOGLE_CLOUD_LOCATION` is optional (defaults to `global`).
+- **anthropic** → `ChatAnthropic` with the Anthropic API key.
+- **openai-chatgpt** → `ChatOpenAI` with `useResponsesApi: true`, `zdrEnabled: true`, `streaming: true`, pointed at the Codex backend (`CODEX_RESPONSES_BASE_URL`) with account-id/originator/beta headers. Tokens are refreshed before model creation via `ensureFreshChatGptTokens()`.
+- **openrouter** → `ChatOpenRouter` with the selected model ID.
+- **bedrock** → `ChatBedrockConverse` (`@langchain/aws`) with AWS access key ID, secret access key, and a required region.
 - **openai** → `ChatOpenAI` with `useResponsesApi: true`.
-- **google-compatible** → `ChatGoogleGenerativeAI` with API key and optional `baseUrl`.
-- **baseten / fireworks / openai-compatible** → `ChatOpenAICompatible` subclass with the provider's API key, `maxTokens`, base URL, and tool-call hardening (forced Chat Completions, `$schema` stripping via `sanitizeToolCallRequestInit()`, `streamUsage: false` for the `openai-compatible` provider).
+- **baseten / fireworks / nebius / nvidia / openai-compatible** → `ChatOpenAI` with the provider's API key and optional custom `baseURL` from `PROVIDER_CONFIGS`.
+
+Credential gating before model creation uses `getMissingProviderEnvKey()` in `src/constants.ts`, which requires the provider's API key — or `GOOGLE_CLOUD_PROJECT` for gemini-enterprise — and powers the same check in the CLI's non-interactive gates and the onboarding flow.
 
 ### DeepAgents backend
 
@@ -89,7 +104,6 @@ The current design reflects a documentation product rather than a general-purpos
 - `openwiki/` in the target repository is both the docs output location and the metadata location for `.last-update.json`.
 - When adding a provider, update `managedEnvKeys` in `src/env.ts` so diagnostics and env formatting cover the new key.
 - The content-snapshot logic excludes `.last-update.json`; if new metadata files are added under `openwiki/`, decide whether they should be excluded too.
-- The update no-op check (`getUpdateNoopStatus` in `src/agent/utils.ts`) runs before the agent starts. The startup bypass logic in `src/startup.ts` must be kept in sync with the agent's own no-op check.
 
 ## Source map
 
@@ -101,6 +115,19 @@ The current design reflects a documentation product rather than a general-purpos
 - `src/agent/prompt.ts`
 - `src/agent/utils.ts`
 - `src/agent/types.ts`
+- `src/agent/docs-only-backend.ts`
+- `src/agent/openai-chatgpt-oauth.ts`
+- `src/auth/oauth.ts`
+- `src/auth/providers.ts`
+- `src/auth/configure.ts`
+- `src/auth/ngrok.ts`
+- `src/auth/tokens.ts`
+- `src/auth/types.ts`
+- `src/connectors/registry.ts`
+- `src/connectors/tools.ts`
+- `src/connectors/types.ts`
+- `src/ingestion.ts`
+- `src/code-mode.ts`
 - `src/constants.ts`
 - `package.json`
 - Git evidence: commits `ceded10`, `f89b05d`, `fd3a702`, `8278c36`, `0fa1430`

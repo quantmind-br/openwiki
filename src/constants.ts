@@ -1,8 +1,17 @@
 export const OPEN_WIKI_DIR = "openwiki";
 export const UPDATE_METADATA_PATH = `${OPEN_WIKI_DIR}/.last-update.json`;
+
 export const BASETEN_API_KEY_ENV_KEY = "BASETEN_API_KEY";
+export const BASETEN_BASE_URL_ENV_KEY = "BASETEN_BASE_URL";
 export const FIREWORKS_API_KEY_ENV_KEY = "FIREWORKS_API_KEY";
+export const FIREWORKS_BASE_URL_ENV_KEY = "FIREWORKS_BASE_URL";
+export const NEBIUS_API_KEY_ENV_KEY = "NEBIUS_API_KEY";
+export const NVIDIA_API_KEY_ENV_KEY = "NVIDIA_API_KEY";
+export const NVIDIA_BASE_URL_ENV_KEY = "NVIDIA_BASE_URL";
 export const OPENAI_API_KEY_ENV_KEY = "OPENAI_API_KEY";
+export const OPENAI_BASE_URL_ENV_KEY = "OPENAI_BASE_URL";
+export const OPENAI_COMPATIBLE_API_KEY_ENV_KEY = "OPENAI_COMPATIBLE_API_KEY";
+export const OPENAI_COMPATIBLE_BASE_URL_ENV_KEY = "OPENAI_COMPATIBLE_BASE_URL";
 export const OPENAI_CHATGPT_ACCESS_TOKEN_ENV_KEY =
   "OPENAI_CHATGPT_ACCESS_TOKEN";
 export const OPENAI_CHATGPT_REFRESH_TOKEN_ENV_KEY =
@@ -14,8 +23,18 @@ export const OPENAI_CHATGPT_PLAN_ENV_KEY = "OPENAI_CHATGPT_PLAN";
 export const ANTHROPIC_API_KEY_ENV_KEY = "ANTHROPIC_API_KEY";
 export const ANTHROPIC_BASE_URL_ENV_KEY = "ANTHROPIC_BASE_URL";
 export const OPENROUTER_API_KEY_ENV_KEY = "OPENROUTER_API_KEY";
-export const OPENAI_COMPATIBLE_API_KEY_ENV_KEY = "OPENAI_COMPATIBLE_API_KEY";
-export const OPENAI_COMPATIBLE_BASE_URL_ENV_KEY = "OPENAI_COMPATIBLE_BASE_URL";
+export const OPENWIKI_OPENROUTER_PROVIDER_ONLY_ENV_KEY =
+  "OPENWIKI_OPENROUTER_PROVIDER_ONLY";
+export const BEDROCK_AWS_ACCESS_KEY_ID_ENV_KEY = "BEDROCK_AWS_ACCESS_KEY_ID";
+export const BEDROCK_AWS_SECRET_ACCESS_KEY_ENV_KEY =
+  "BEDROCK_AWS_SECRET_ACCESS_KEY";
+export const BEDROCK_AWS_REGION_ENV_KEY = "BEDROCK_AWS_REGION";
+export const GEMINI_API_KEY_ENV_KEY = "GEMINI_API_KEY";
+export const GOOGLE_CLOUD_PROJECT_ENV_KEY = "GOOGLE_CLOUD_PROJECT";
+export const GOOGLE_CLOUD_LOCATION_ENV_KEY = "GOOGLE_CLOUD_LOCATION";
+export const GOOGLE_APPLICATION_CREDENTIALS_ENV_KEY =
+  "GOOGLE_APPLICATION_CREDENTIALS";
+export const DEFAULT_VERTEX_LOCATION = "global";
 export const ANTHROPIC_COMPATIBLE_API_KEY_ENV_KEY =
   "ANTHROPIC_COMPATIBLE_API_KEY";
 export const ANTHROPIC_COMPATIBLE_BASE_URL_ENV_KEY =
@@ -24,6 +43,7 @@ export const GOOGLE_COMPATIBLE_API_KEY_ENV_KEY = "GOOGLE_COMPATIBLE_API_KEY";
 export const GOOGLE_COMPATIBLE_BASE_URL_ENV_KEY = "GOOGLE_COMPATIBLE_BASE_URL";
 export const OPENWIKI_PROVIDER_ENV_KEY = "OPENWIKI_PROVIDER";
 export const OPENWIKI_MODEL_ID_ENV_KEY = "OPENWIKI_MODEL_ID";
+export const NEBIUS_BASE_URL = "https://api.tokenfactory.nebius.com/v1/";
 export const OPENWIKI_PROVIDER_RETRY_ATTEMPTS_ENV_KEY =
   "OPENWIKI_PROVIDER_RETRY_ATTEMPTS";
 export const DEFAULT_PROVIDER_RETRY_ATTEMPTS = 3;
@@ -62,8 +82,13 @@ export type OpenWikiProvider =
   | "anthropic"
   | "anthropic-compatible"
   | "baseten"
+  | "bedrock"
   | "fireworks"
+  | "gemini"
+  | "gemini-enterprise"
   | "google-compatible"
+  | "nebius"
+  | "nvidia"
   | "openai"
   | "openai-chatgpt"
   | "openai-compatible"
@@ -83,8 +108,41 @@ export type ProviderModelOption = {
   label: string;
 };
 
+/**
+ * Model options offered by OpenAI. Shared by the `openai` (API key) and
+ * `openai-chatgpt` (OAuth login) providers so the two always expose an
+ * identical model list.
+ */
+const OPENAI_MODEL_OPTIONS: ProviderModelOption[] = [
+  { id: "gpt-5.6-terra", label: "5.6 Terra" },
+  { id: "gpt-5.6-luna", label: "5.6 Luna" },
+  { id: "gpt-5.6-sol", label: "5.6 Sol" },
+  { id: "gpt-5.5", label: "5.5" },
+  { id: "gpt-5.4-mini", label: "5.4 mini" },
+];
+
+/**
+ * Google's own Gemini models. Offered by the `gemini` (AI Studio) provider and,
+ * on Gemini Enterprise (Vertex AI), served over the native `generateContent`
+ * surface. The `gemini-enterprise` provider additionally reaches Claude and
+ * partner/open-weight Model Garden models by pasting those model IDs directly.
+ */
+const GEMINI_MODELS: ProviderModelOption[] = [
+  { id: "gemini-3.6-flash", label: "Gemini 3.6 Flash" },
+  { id: "gemini-3.5-flash-lite", label: "Gemini 3.5 Flash-Lite" },
+  { id: "gemini-3.5-flash", label: "Gemini 3.5 Flash" },
+  { id: "gemini-3.1-pro", label: "Gemini 3.1 Pro" },
+  { id: "gemini-3-flash", label: "Gemini 3 Flash" },
+  { id: "gemini-3.1-flash-lite", label: "Gemini 3.1 Flash-Lite" },
+];
+
 type ProviderConfig = {
-  apiKeyEnvKey: string;
+  /**
+   * Environment variable holding the provider's API key. Absent when the
+   * provider authenticates without an API key (e.g. Google Application
+   * Default Credentials for Vertex AI).
+   */
+  apiKeyEnvKey?: string;
   /**
    * Authentication method for the provider. Omitted entries are implicitly
    * {@link ProviderAuthMethod} `"api-key"`. `"oauth"` providers replace the
@@ -102,35 +160,81 @@ type ProviderConfig = {
    * be supplied via {@link ProviderConfig.baseUrlEnvKey}.
    */
   requiresBaseUrl?: boolean;
+  /**
+   * Environment variable holding the cloud project identifier required to
+   * run the provider (e.g. a Google Cloud project ID).
+   */
+  projectEnvKey?: string;
+  /**
+   * Environment variable that overrides {@link ProviderConfig.defaultLocation}
+   * with an alternative cloud location/region.
+   */
+  locationEnvKey?: string;
+  defaultLocation?: string;
   label: string;
   modelOptions: ProviderModelOption[];
+  /**
+   * Environment variable holding a second required secret (e.g. an AWS secret
+   * access key paired with {@link ProviderConfig.apiKeyEnvKey} as an access key
+   * ID). Omitted for providers authenticated by a single API key.
+   */
+  secretKeyEnvKey?: string;
+  /**
+   * Environment variable holding the provider's region (e.g. an AWS region).
+   * Only relevant when {@link ProviderConfig.requiresRegion} is true.
+   */
+  regionEnvKey?: string;
+  /**
+   * When true, the provider has no default region and requires one to be
+   * supplied via {@link ProviderConfig.regionEnvKey}.
+   */
+  requiresRegion?: boolean;
 };
 
 export const SELECTABLE_OPENWIKI_PROVIDERS = [
   "openai",
   "anthropic",
   "openai-chatgpt",
+  "gemini",
+  "gemini-enterprise",
   "openrouter",
   "openai-compatible",
   "anthropic-compatible",
   "google-compatible",
+  "bedrock",
   "fireworks",
   "baseten",
+  "nebius",
+  "nvidia",
 ] as const satisfies readonly SelectableOpenWikiProvider[];
 
 export const PROVIDER_CONFIGS: Record<OpenWikiProvider, ProviderConfig> = {
   baseten: {
     apiKeyEnvKey: BASETEN_API_KEY_ENV_KEY,
     baseURL: "https://inference.baseten.co/v1",
+    baseUrlEnvKey: BASETEN_BASE_URL_ENV_KEY,
     label: "Baseten",
     modelOptions: [
       { id: "zai-org/GLM-5.2", label: "GLM 5.2" },
       { id: "moonshotai/Kimi-K2.7-Code", label: "Kimi K2.7 Code" },
     ],
   },
+  bedrock: {
+    apiKeyEnvKey: BEDROCK_AWS_ACCESS_KEY_ID_ENV_KEY,
+    label: "AWS Bedrock",
+    // Available model IDs are account- and region-specific (they depend on
+    // which foundation models are enabled in Bedrock), so there is no safe
+    // preset list here; paste the Bedrock model ID directly, for example
+    // anthropic.claude-sonnet-5-20260101-v1:0.
+    modelOptions: [],
+    secretKeyEnvKey: BEDROCK_AWS_SECRET_ACCESS_KEY_ENV_KEY,
+    regionEnvKey: BEDROCK_AWS_REGION_ENV_KEY,
+    requiresRegion: true,
+  },
   fireworks: {
     apiKeyEnvKey: FIREWORKS_API_KEY_ENV_KEY,
     baseURL: "https://api.fireworks.ai/inference/v1",
+    baseUrlEnvKey: FIREWORKS_BASE_URL_ENV_KEY,
     label: "Fireworks",
     modelOptions: [
       { id: "accounts/fireworks/models/glm-5p2", label: "GLM 5.2" },
@@ -140,22 +244,46 @@ export const PROVIDER_CONFIGS: Record<OpenWikiProvider, ProviderConfig> = {
       },
     ],
   },
+  nebius: {
+    apiKeyEnvKey: NEBIUS_API_KEY_ENV_KEY,
+    baseURL: NEBIUS_BASE_URL,
+    label: "Nebius Token Factory",
+    modelOptions: [{ id: "moonshotai/Kimi-K2.6", label: "Kimi K2.6" }],
+  },
+  nvidia: {
+    apiKeyEnvKey: NVIDIA_API_KEY_ENV_KEY,
+    baseURL: "https://integrate.api.nvidia.com/v1",
+    baseUrlEnvKey: NVIDIA_BASE_URL_ENV_KEY,
+    label: "NVIDIA NIM",
+    modelOptions: [
+      {
+        id: "nvidia/nemotron-3-super-120b-a12b",
+        label: "Nemotron 3 Super 120B A12B",
+      },
+      {
+        id: "nvidia/nemotron-3-ultra-550b-a55b",
+        label: "Nemotron 3 Ultra 550B A55B",
+      },
+      {
+        id: "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
+        label: "Nemotron 3 Nano Omni 30B A3B",
+      },
+      { id: "deepseek-ai/deepseek-v4-pro", label: "DeepSeek V4 Pro" },
+      { id: "openai/gpt-oss-120b", label: "GPT-OSS 120B" },
+      { id: "moonshotai/kimi-k2.6", label: "Kimi K2.6" },
+    ],
+  },
   openai: {
     apiKeyEnvKey: OPENAI_API_KEY_ENV_KEY,
+    baseUrlEnvKey: OPENAI_BASE_URL_ENV_KEY,
     label: "OpenAI",
-    modelOptions: [
-      { id: "gpt-5.5", label: "5.5" },
-      { id: "gpt-5.4-mini", label: "5.4 mini" },
-    ],
+    modelOptions: OPENAI_MODEL_OPTIONS,
   },
   "openai-chatgpt": {
     apiKeyEnvKey: OPENAI_CHATGPT_ACCESS_TOKEN_ENV_KEY,
     authMethod: "oauth",
     label: "OpenAI (ChatGPT login)",
-    modelOptions: [
-      { id: "gpt-5.5", label: "5.5" },
-      { id: "gpt-5.4-mini", label: "5.4 mini" },
-    ],
+    modelOptions: OPENAI_MODEL_OPTIONS,
   },
   anthropic: {
     apiKeyEnvKey: ANTHROPIC_API_KEY_ENV_KEY,
@@ -188,6 +316,29 @@ export const PROVIDER_CONFIGS: Record<OpenWikiProvider, ProviderConfig> = {
     label: "Google Compatible",
     modelOptions: [],
   },
+  gemini: {
+    apiKeyEnvKey: GEMINI_API_KEY_ENV_KEY,
+    label: "Gemini (AI Studio)",
+    modelOptions: GEMINI_MODELS,
+  },
+  "gemini-enterprise": {
+    // Keyless: authenticated by Google Application Default Credentials against a
+    // Cloud project + location, not an API key. Routes by model family to the
+    // right Model Garden surface (Gemini, Claude, or OpenAI-compatible MaaS);
+    // see createGeminiEnterpriseModel / resolveVertexSurface.
+    projectEnvKey: GOOGLE_CLOUD_PROJECT_ENV_KEY,
+    locationEnvKey: GOOGLE_CLOUD_LOCATION_ENV_KEY,
+    defaultLocation: DEFAULT_VERTEX_LOCATION,
+    label: "Gemini Enterprise (Vertex AI)",
+    // Google's own Gemini models plus the curated Claude Model Garden IDs. Other
+    // partner/open-weight (MaaS) models are reached by pasting their model ID.
+    modelOptions: [
+      ...GEMINI_MODELS,
+      { id: "claude-haiku-4-5@20251001", label: "Claude Haiku" },
+      { id: "claude-sonnet-5", label: "Claude Sonnet" },
+      { id: "claude-opus-4-8", label: "Claude Opus" },
+    ],
+  },
   openrouter: {
     apiKeyEnvKey: OPENROUTER_API_KEY_ENV_KEY,
     baseURL: OPENROUTER_BASE_URL,
@@ -205,7 +356,7 @@ export const PROVIDER_CONFIGS: Record<OpenWikiProvider, ProviderConfig> = {
 };
 
 export const DEFAULT_MODEL_ID =
-  PROVIDER_CONFIGS[DEFAULT_PROVIDER].modelOptions[0]?.id ?? "gpt-5.5";
+  PROVIDER_CONFIGS[DEFAULT_PROVIDER].modelOptions[0]?.id ?? "gpt-5.6-terra";
 
 export const SUGGESTED_MODEL_IDS = PROVIDER_CONFIGS[
   DEFAULT_PROVIDER
@@ -219,7 +370,9 @@ export function getProviderLabel(provider: OpenWikiProvider): string {
   return getProviderConfig(provider).label;
 }
 
-export function getProviderApiKeyEnvKey(provider: OpenWikiProvider): string {
+export function getProviderApiKeyEnvKey(
+  provider: OpenWikiProvider,
+): string | undefined {
   return getProviderConfig(provider).apiKeyEnvKey;
 }
 
@@ -231,6 +384,85 @@ export function getProviderAuthMethod(
 
 export function providerUsesOAuth(provider: OpenWikiProvider): boolean {
   return getProviderAuthMethod(provider) === "oauth";
+}
+
+export function providerRequiresApiKey(provider: OpenWikiProvider): boolean {
+  return getProviderConfig(provider).apiKeyEnvKey !== undefined;
+}
+
+export function getProviderProjectEnvKey(
+  provider: OpenWikiProvider,
+): string | undefined {
+  return getProviderConfig(provider).projectEnvKey;
+}
+
+export function getProviderLocationEnvKey(
+  provider: OpenWikiProvider,
+): string | undefined {
+  return getProviderConfig(provider).locationEnvKey;
+}
+
+/**
+ * Returns the first required-but-unset environment variable for a provider
+ * (its API key, or its cloud project for providers that authenticate without
+ * one), or `null` when the provider has everything it needs to run. Base URL
+ * requirements are checked separately via {@link providerRequiresBaseUrl}.
+ */
+export function getMissingProviderEnvKey(
+  provider: OpenWikiProvider,
+  env: NodeJS.ProcessEnv = process.env,
+): string | null {
+  const config = getProviderConfig(provider);
+
+  if (config.apiKeyEnvKey && !env[config.apiKeyEnvKey]) {
+    return config.apiKeyEnvKey;
+  }
+
+  if (config.projectEnvKey && !env[config.projectEnvKey]) {
+    return config.projectEnvKey;
+  }
+
+  return null;
+}
+
+/**
+ * Resolves the cloud location for a provider, preferring the provider's
+ * configured environment variable over its built-in default. Returns
+ * `undefined` for providers without a location concept.
+ */
+export function resolveProviderLocation(
+  provider: OpenWikiProvider,
+  env: NodeJS.ProcessEnv = process.env,
+): string | undefined {
+  const config = getProviderConfig(provider);
+  const override = config.locationEnvKey
+    ? env[config.locationEnvKey]
+    : undefined;
+  const trimmedOverride = override?.trim();
+
+  if (trimmedOverride) {
+    return trimmedOverride;
+  }
+
+  return config.defaultLocation;
+}
+
+/**
+ * A human-readable hint for providers whose credentials live outside the
+ * OpenWiki env file, appended to missing-credential error messages.
+ */
+export function getProviderCredentialHint(
+  provider: OpenWikiProvider,
+): string | null {
+  if (provider === "gemini-enterprise") {
+    return (
+      "Authenticate to Google Cloud with Application Default Credentials " +
+      "(gcloud auth application-default login) or set " +
+      `${GOOGLE_APPLICATION_CREDENTIALS_ENV_KEY} to a service account key file.`
+    );
+  }
+
+  return null;
 }
 
 /**
@@ -264,6 +496,41 @@ export function providerRequiresBaseUrl(provider: OpenWikiProvider): boolean {
   return getProviderConfig(provider).requiresBaseUrl === true;
 }
 
+export function getProviderSecretKeyEnvKey(
+  provider: OpenWikiProvider,
+): string | undefined {
+  return getProviderConfig(provider).secretKeyEnvKey;
+}
+
+export function providerRequiresSecretKey(provider: OpenWikiProvider): boolean {
+  return getProviderConfig(provider).secretKeyEnvKey !== undefined;
+}
+
+export function getProviderRegionEnvKey(
+  provider: OpenWikiProvider,
+): string | undefined {
+  return getProviderConfig(provider).regionEnvKey;
+}
+
+export function providerRequiresRegion(provider: OpenWikiProvider): boolean {
+  return getProviderConfig(provider).requiresRegion === true;
+}
+
+/**
+ * Resolves the configured region for a provider from its region environment
+ * variable. Returns `undefined` when unset, so callers fall back to the SDK's
+ * own region resolution (e.g. `~/.aws/config`).
+ */
+export function resolveProviderRegion(
+  provider: OpenWikiProvider,
+  env: NodeJS.ProcessEnv = process.env,
+): string | undefined {
+  const regionEnvKey = getProviderRegionEnvKey(provider);
+  const region = regionEnvKey ? env[regionEnvKey]?.trim() : undefined;
+
+  return region ? region : undefined;
+}
+
 export function isValidBaseUrl(value: string): boolean {
   const trimmed = value.trim();
 
@@ -280,6 +547,39 @@ export function isValidBaseUrl(value: string): boolean {
   }
 }
 
+export function getProviderBaseUrlWarnings(
+  provider: OpenWikiProvider,
+  value: string,
+): string[] {
+  if (!isValidBaseUrl(value)) {
+    return ["invalid base URL"];
+  }
+
+  if (provider === "openai-compatible" && isChatCompletionsEndpointUrl(value)) {
+    return ["use API root URL, not /chat/completions endpoint"];
+  }
+
+  return [];
+}
+
+export function isValidProviderBaseUrl(
+  provider: OpenWikiProvider,
+  value: string,
+): boolean {
+  return getProviderBaseUrlWarnings(provider, value).length === 0;
+}
+
+function isChatCompletionsEndpointUrl(value: string): boolean {
+  try {
+    const url = new URL(value.trim());
+    const normalizedPath = url.pathname.replace(/\/+$/u, "").toLowerCase();
+
+    return normalizedPath.endsWith("/chat/completions");
+  } catch {
+    return false;
+  }
+}
+
 export function getProviderModelOptions(
   provider: OpenWikiProvider,
 ): ProviderModelOption[] {
@@ -288,6 +588,54 @@ export function getProviderModelOptions(
 
 export function getDefaultModelId(provider: OpenWikiProvider): string | null {
   return getProviderModelOptions(provider)[0]?.id ?? null;
+}
+
+// Returns the list of built-in providers whose known model options include the
+// given model ID by exact match, excluding the provider passed in. Used to warn
+// when a saved model plainly belongs to a different provider (e.g. an Anthropic
+// model left over while the provider is now OpenAI). Exact matching avoids false
+// positives from namespaced overlaps such as OpenRouter's "anthropic/claude-...".
+// Returns an empty array for custom/unknown model IDs, so gateway and
+// OpenAI-compatible model names are never flagged.
+export function getProvidersForKnownModelId(
+  modelId: string,
+  excludeProvider: OpenWikiProvider,
+): OpenWikiProvider[] {
+  const normalized = normalizeModelId(modelId);
+  const providers: OpenWikiProvider[] = [];
+
+  for (const provider of Object.keys(PROVIDER_CONFIGS) as OpenWikiProvider[]) {
+    if (provider === excludeProvider) {
+      continue;
+    }
+    if (
+      getProviderModelOptions(provider).some(
+        (option) => option.id === normalized,
+      )
+    ) {
+      providers.push(provider);
+    }
+  }
+
+  return providers;
+}
+
+// True when the model ID is a known model of some other provider and is NOT a
+// known model of the configured provider — a clear provider/model mismatch.
+export function isModelIdForOtherProvider(
+  modelId: string,
+  provider: OpenWikiProvider,
+): boolean {
+  const normalized = normalizeModelId(modelId);
+  const isKnownForProvider = getProviderModelOptions(provider).some(
+    (option) => option.id === normalized,
+  );
+
+  if (isKnownForProvider) {
+    return false;
+  }
+
+  return getProvidersForKnownModelId(normalized, provider).length > 0;
 }
 
 export function normalizeProvider(
@@ -323,7 +671,13 @@ export function resolveConfiguredProvider(
               ? "baseten"
               : env[FIREWORKS_API_KEY_ENV_KEY]
                 ? "fireworks"
-                : DEFAULT_PROVIDER)
+                : env[NEBIUS_API_KEY_ENV_KEY]
+                  ? "nebius"
+                  : env[NVIDIA_API_KEY_ENV_KEY]
+                    ? "nvidia"
+                    : env[BEDROCK_AWS_ACCESS_KEY_ID_ENV_KEY]
+                      ? "bedrock"
+                      : DEFAULT_PROVIDER)
   );
 }
 
@@ -355,6 +709,23 @@ export function resolveProviderRetryAttempts(
   return parsedRetryAttempts;
 }
 
+export function resolveOpenRouterProviderOnly(
+  env: NodeJS.ProcessEnv = process.env,
+): string[] | undefined {
+  const rawProviderOnly = env[OPENWIKI_OPENROUTER_PROVIDER_ONLY_ENV_KEY];
+
+  if (rawProviderOnly === undefined) {
+    return undefined;
+  }
+
+  const providers = rawProviderOnly
+    .split(",")
+    .map((provider) => provider.trim())
+    .filter((provider) => provider.length > 0);
+
+  return providers.length > 0 ? providers : undefined;
+}
+
 export function normalizeModelId(value: string): string {
   return value.trim();
 }
@@ -377,9 +748,11 @@ export function isValidModelId(value: string): boolean {
   return (
     modelId.length > 0 &&
     modelId.length <= 120 &&
-    /^[A-Za-z0-9][A-Za-z0-9._:/+-]*$/u.test(modelId) &&
+    // Leading @ for Cloudflare Workers AI ids (@cf/...); interior @ for
+    // Vertex AI @-versioned ids (e.g. claude-sonnet-4-5@20250929).
+    /^[@A-Za-z0-9][A-Za-z0-9._:/@+-]*$/u.test(modelId) &&
     !modelId.includes("://")
   );
 }
 
-export const OPENWIKI_VERSION = "0.1.0";
+export const OPENWIKI_VERSION = "0.2.3";

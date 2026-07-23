@@ -1,8 +1,11 @@
 import { createHash } from "node:crypto";
 import { chmod, mkdir } from "node:fs/promises";
 import path from "node:path";
+import { AnthropicVertex } from "@anthropic-ai/vertex-sdk";
 import { ChatAnthropic } from "@langchain/anthropic";
 import { ChatGoogleGenerativeAI } from "@langchain/google-genai";
+import { ChatBedrockConverse } from "@langchain/aws";
+import { ChatGoogle } from "@langchain/google/node";
 import { SqliteSaver } from "@langchain/langgraph-checkpoint-sqlite";
 import {
   ChatOpenAI,
@@ -11,9 +14,12 @@ import {
 } from "@langchain/openai";
 import { ChatOpenRouter } from "@langchain/openrouter";
 import type { Event as ProtocolEvent } from "@langchain/protocol";
-import { createDeepAgent } from "deepagents";
+import {
+  CompositeBackend,
+  createDeepAgent,
+  FilesystemBackend,
+} from "deepagents";
 import { createOpenWikiConnectorTools } from "../connectors/tools.js";
-import { ensureWriteConnectorSkill } from "../connectors/write-connector-skill.js";
 import {
   DEBUG_ENV_KEYS,
   loadOpenWikiEnv,
@@ -21,17 +27,29 @@ import {
   saveOpenWikiEnv,
 } from "../env.js";
 import { isFileNotFoundError } from "../fs-errors.js";
-import { openWikiLocalWikiDir } from "../openwiki-home.js";
+import { SECRET_KEY_PATTERN_SOURCE } from "../diagnostics.js";
+import { openWikiLocalWikiDir, openWikiSkillsDir } from "../openwiki-home.js";
 import { OpenWikiLocalShellBackend } from "./docs-only-backend.js";
+import { createOpenWikiIndexMiddleware } from "./okf-middleware.js";
 import {
   CODEX_ORIGINATOR,
   CODEX_RESPONSES_BASE_URL,
   codexTokensToEnv,
+  createCodexFetch,
   isChatGptTokenExpired,
   readCodexTokensFromEnv,
   refreshChatGptTokens,
 } from "./openai-chatgpt-oauth.js";
 import { createSystemPrompt, createUserPrompt } from "./prompt.js";
+import { syncBundledSkills } from "./skills.js";
+import {
+  createVertexAuthFetch,
+  resolveVertexSurface,
+  stripPublisherPath,
+  toVertexPublisherModel,
+  vertexOpenAIBaseUrl,
+  withAnthropicAuthEnvNeutralized,
+} from "./vertex-surface.js";
 import type {
   OpenWikiCommand,
   OpenWikiOutputMode,
@@ -41,13 +59,26 @@ import type {
 } from "./types.js";
 import {
   ANTHROPIC_BASE_URL_ENV_KEY,
-  getConfiguredModelId,
+  BASETEN_BASE_URL_ENV_KEY,
+  BEDROCK_AWS_REGION_ENV_KEY,
   getDefaultModelId,
+  getMissingProviderEnvKey,
   getProviderApiKeyEnvKey,
   getProviderBaseUrlEnvKey,
+  getProviderCredentialHint,
   getProviderLabel,
+  getProviderBaseUrlWarnings,
+  getProviderRegionEnvKey,
+  FIREWORKS_BASE_URL_ENV_KEY,
+  getProviderSecretKeyEnvKey,
+  getProvidersForKnownModelId,
+  isModelIdForOtherProvider,
+  DEFAULT_VERTEX_LOCATION,
+  GOOGLE_CLOUD_PROJECT_ENV_KEY,
   isValidModelId,
   normalizeModelId,
+  NVIDIA_BASE_URL_ENV_KEY,
+  OPENAI_BASE_URL_ENV_KEY,
   OPENAI_COMPATIBLE_BASE_URL_ENV_KEY,
   OPENROUTER_API_KEY_ENV_KEY,
   OPENROUTER_BASE_URL,
@@ -55,8 +86,13 @@ import {
   OPENWIKI_PROVIDER_ENV_KEY,
   OPENWIKI_PROVIDER_RETRY_ATTEMPTS_ENV_KEY,
   providerRequiresBaseUrl,
+  providerRequiresRegion,
+  providerRequiresSecretKey,
   resolveConfiguredProvider,
+  resolveOpenRouterProviderOnly,
   resolveProviderBaseUrl,
+  resolveProviderLocation,
+  resolveProviderRegion,
   resolveProviderRetryAttempts,
   type OpenWikiProvider,
 } from "../constants.js";
@@ -64,9 +100,11 @@ import {
   createOpenWikiContentSnapshot,
   getUpdateNoopStatus,
   createRunContext,
+  persistRunMetadataIfChanged,
+  removeTemporaryPlanFile,
   shouldCheckUpdateNoop,
-  writeLastUpdateMetadata,
 } from "./utils.js";
+import { classifyError, recordRunSafe } from "../telemetry/index.js";
 
 export async function runOpenWikiAgent(
   command: OpenWikiCommand,
@@ -85,7 +123,7 @@ export async function runOpenWikiAgent(
   emitDebug(options, `env.beforeLoad ${formatEnvironmentDebug()}`);
 
   await loadOpenWikiEnv();
-  await ensureWriteConnectorSkill();
+  await syncBundledSkills();
   emitDebug(options, "env=loaded ~/.openwiki/.env");
   emitDebug(options, `env.afterLoad ${formatEnvironmentDebug()}`);
 
@@ -97,6 +135,11 @@ export async function runOpenWikiAgent(
         "No repository changes detected since the last OpenWiki update; skipping agent run.";
       emitDebug(options, `update.noop gitHead=${noopStatus.gitHead}`);
       options.onEvent?.({ type: "text", text: message });
+
+      await recordRunSafe(command, options, {
+        provider: resolveConfiguredProvider(),
+        outcome: "noop",
+      });
 
       return {
         command,
@@ -110,31 +153,42 @@ export async function runOpenWikiAgent(
     emitDebug(options, "update.noop=false reason=user message provided");
   }
 
-  const provider = resolveConfiguredProvider();
-  const providerBaseUrl = resolveProviderBaseUrl(provider);
-  emitDebug(options, `provider=${provider}`);
-  if (providerBaseUrl) {
-    emitDebug(options, `provider.baseUrl=${JSON.stringify(providerBaseUrl)}`);
-  }
-  ensureProviderCredentials(provider);
-  emitDebug(options, `credentials=${provider} key present`);
-  ensureProviderBaseUrl(provider);
-
-  if (provider === "openai-chatgpt") {
-    // Refresh before the model is built, so `createModel` stays synchronous.
-    await ensureFreshChatGptTokens();
-    emitDebug(options, "chatgpt.token=fresh");
-  }
-
-  const modelId = resolveModelId(options, provider);
-  emitDebug(options, `model=${modelId}`);
-  const providerRetryAttempts = resolveProviderRetryAttempts();
-  emitDebug(options, `provider.retryAttempts=${providerRetryAttempts}`);
-
   const debugFetchCapture = installOpenRouterDebugFetch(options);
 
+  // Resolved inside the try so a failure during resolution (missing key,
+  // invalid model, missing base URL) is still recorded. They may be undefined
+  // in the catch if resolution threw before assigning them.
+  let provider: OpenWikiProvider | undefined;
+  let modelId: string | undefined;
+
   try {
-    return await runOpenWikiAgentWithModelFallbacks(
+    provider = resolveConfiguredProvider();
+    const providerBaseUrl = resolveProviderBaseUrl(provider);
+    emitDebug(options, `provider=${provider}`);
+    if (providerBaseUrl) {
+      emitDebug(
+        options,
+        `provider.baseUrl=${formatUrlDebugValue(providerBaseUrl)}`,
+      );
+    }
+    ensureProviderCredentials(provider);
+    emitDebug(options, `credentials=${provider} present`);
+    ensureProviderBaseUrl(provider);
+    ensureProviderSecretKey(provider);
+    ensureProviderRegion(provider);
+
+    if (provider === "openai-chatgpt") {
+      // Refresh before the model is built, so `createModel` stays synchronous.
+      await ensureFreshChatGptTokens();
+      emitDebug(options, "chatgpt.token=fresh");
+    }
+
+    modelId = resolveModelId(options, provider);
+    emitDebug(options, `model=${modelId}`);
+    const providerRetryAttempts = resolveProviderRetryAttempts();
+    emitDebug(options, `provider.retryAttempts=${providerRetryAttempts}`);
+
+    const result = await runOpenWikiAgentWithModelFallbacks(
       command,
       runtimeCwd,
       options,
@@ -143,8 +197,22 @@ export async function runOpenWikiAgent(
       providerRetryAttempts,
       debugFetchCapture,
     );
+
+    await recordRunSafe(command, options, {
+      provider,
+      outcome: "success",
+    });
+
+    return result;
   } catch (error) {
     attachOpenRouterDebugInfo(error, debugFetchCapture.getLastFailure());
+
+    await recordRunSafe(command, options, {
+      provider,
+      outcome: "failure",
+      errorClass: classifyError(error),
+    });
+
     throw error;
   } finally {
     debugFetchCapture.restore();
@@ -249,22 +317,43 @@ async function runOpenWikiAgentCore(
   const model = createModel(provider, modelId, providerRetryAttempts);
   emitDebug(options, `model.provider=${provider}`);
   emitDebug(options, "model=initialized");
-  const checkpointer = await createCheckpointer();
-  emitDebug(options, `checkpointer=${formatUrlDebugValue(checkpointPath)}`);
   const threadId = options.threadId ?? createThreadId(cwd, createRunThreadId());
   emitDebug(options, `thread=${threadId}`);
+  const checkpointTarget = resolveCheckpointTarget(command);
+  const checkpointer = await createCheckpointer(checkpointTarget);
+  emitDebug(
+    options,
+    checkpointTarget.persistent
+      ? `checkpointer=${formatUrlDebugValue(checkpointTarget.connString)}`
+      : "checkpointer=memory",
+  );
+  const wikiBackend = new OpenWikiLocalShellBackend({
+    docsOnly: command !== "chat",
+    maxOutputBytes: 100_000,
+    outputMode,
+    rootDir: cwd,
+    timeout: 120,
+    virtualMode: true,
+  });
+  const backend = new CompositeBackend(wikiBackend, {
+    "/skills/": new FilesystemBackend({
+      rootDir: openWikiSkillsDir,
+      virtualMode: true,
+    }),
+  });
   const agent = createDeepAgent({
     model,
     tools: createOpenWikiConnectorTools(),
     checkpointer,
-    backend: new OpenWikiLocalShellBackend({
-      docsOnly: command !== "chat",
-      maxOutputBytes: 100_000,
-      outputMode,
-      rootDir: cwd,
-      timeout: 120,
-      virtualMode: true,
-    }),
+    backend,
+    middleware:
+      command === "chat"
+        ? []
+        : [createOpenWikiIndexMiddleware(wikiBackend, outputMode)],
+    skills: ["/skills/"],
+    permissions: [
+      { operations: ["write"], paths: ["/skills/**"], mode: "deny" },
+    ],
     systemPrompt: createSystemPrompt(command, outputMode),
   });
   emitDebug(options, "agent=created");
@@ -289,32 +378,69 @@ async function runOpenWikiAgentCore(
 
   let unhandledChunkCount = 0;
 
-  for await (const chunk of stream) {
-    const event = parseStreamEvent(chunk);
+  try {
+    for await (const chunk of stream) {
+      const event = parseStreamEvent(chunk);
 
-    if (event) {
-      options.onEvent?.(event);
-    } else if (
-      options.debug &&
-      !isProtocolStreamEvent(chunk) &&
-      unhandledChunkCount < 3
-    ) {
+      if (event) {
+        options.onEvent?.(event);
+      } else if (
+        options.debug &&
+        !isProtocolStreamEvent(chunk) &&
+        unhandledChunkCount < 3
+      ) {
+        emitDebug(
+          options,
+          `stream.unhandledChunk ${describeStreamChunkShape(chunk)}`,
+        );
+        unhandledChunkCount += 1;
+      }
+    }
+    emitDebug(options, "stream=completed");
+  } catch (error) {
+    await cleanupTemporaryPlanFile(command, cwd, outputMode, options).catch(
+      () => {
+        emitDebug(options, "plan.cleanup=failed");
+      },
+    );
+
+    // Persist metadata even when the stream fails late, so content that was
+    // already generated stays diffable by future updates. Persistence errors
+    // are swallowed here so the original run error propagates.
+    try {
+      const metadataWritten = await persistRunMetadataIfChanged(
+        command,
+        cwd,
+        modelId,
+        outputMode,
+        openWikiSnapshotBefore,
+      );
       emitDebug(
         options,
-        `stream.unhandledChunk ${describeStreamChunkShape(chunk)}`,
+        metadataWritten ? "metadata=written" : "metadata=skipped",
       );
-      unhandledChunkCount += 1;
+    } catch {
+      emitDebug(options, "metadata=writeFailed");
     }
-  }
-  emitDebug(options, "stream=completed");
-  await chmodIfExists(checkpointPath, 0o600);
 
-  if (
-    command !== "chat" &&
-    openWikiSnapshotBefore !==
-      (await createOpenWikiContentSnapshot(cwd, outputMode))
-  ) {
-    await writeLastUpdateMetadata(command, cwd, modelId, outputMode);
+    throw error;
+  }
+
+  if (checkpointTarget.persistent) {
+    await chmodIfExists(checkpointTarget.connString, 0o600);
+  }
+
+  await cleanupTemporaryPlanFile(command, cwd, outputMode, options);
+
+  const metadataWritten = await persistRunMetadataIfChanged(
+    command,
+    cwd,
+    modelId,
+    outputMode,
+    openWikiSnapshotBefore,
+  );
+
+  if (metadataWritten) {
     emitDebug(options, "metadata=written");
   } else {
     emitDebug(
@@ -331,7 +457,29 @@ async function runOpenWikiAgentCore(
   };
 }
 
+async function cleanupTemporaryPlanFile(
+  command: OpenWikiCommand,
+  cwd: string,
+  outputMode: OpenWikiOutputMode,
+  options: OpenWikiRunOptions,
+): Promise<void> {
+  if (command === "chat") {
+    return;
+  }
+
+  const removed = await removeTemporaryPlanFile(cwd, outputMode);
+  emitDebug(
+    options,
+    removed ? "plan.cleanup=removed" : "plan.cleanup=skipped missing",
+  );
+}
+
 const checkpointPath = path.join(openWikiEnvDir, "openwiki.sqlite");
+
+export type CheckpointTarget = {
+  connString: string;
+  persistent: boolean;
+};
 
 function createRunUserMessage(
   command: OpenWikiCommand,
@@ -366,22 +514,49 @@ function formatRuntimeRootLabel(outputMode: OpenWikiOutputMode): string {
   return outputMode === "local-wiki" ? "Local wiki root" : "Repository root";
 }
 
-function formatRuntimeRootInstruction(outputMode: OpenWikiOutputMode): string {
+export function formatRuntimeRootInstruction(
+  outputMode: OpenWikiOutputMode,
+): string {
   if (outputMode === "local-wiki") {
     return "Filesystem tools use a virtual root: / means the local wiki directory above. Write wiki pages directly under /, for example /quickstart.md, /sources/gmail.md, and /_plan.md. Do not create a nested /openwiki directory.";
   }
 
-  return "Treat the repository root above as source evidence only. The canonical generated wiki is ~/.openwiki/wiki, not a repository-local openwiki/ directory. Filesystem tools use a virtual root: / means the repository root for source inspection paths such as /README.md, /agent/agents/main.py, and /package.json.";
+  return "Filesystem tools use a virtual root: / means the repository root. The generated repository wiki lives under /openwiki, for example /openwiki/quickstart.md and /openwiki/architecture/overview.md. Inspect source files from repository-root paths such as /README.md, /src/agent/index.ts, and /package.json.";
 }
 
-async function createCheckpointer(): Promise<SqliteSaver> {
-  await mkdir(openWikiEnvDir, {
+async function createCheckpointer(
+  target: CheckpointTarget,
+): Promise<SqliteSaver> {
+  if (target.persistent) {
+    await prepareCheckpointDirectory(target.connString);
+  }
+
+  return SqliteSaver.fromConnString(target.connString);
+}
+
+async function prepareCheckpointDirectory(filePath: string): Promise<void> {
+  const checkpointDir = path.dirname(filePath);
+  await mkdir(checkpointDir, {
     recursive: true,
     mode: 0o700,
   });
-  await chmodIfExists(openWikiEnvDir, 0o700);
+  await chmodIfExists(checkpointDir, 0o700);
+}
 
-  return SqliteSaver.fromConnString(checkpointPath);
+export function resolveCheckpointTarget(
+  command: OpenWikiCommand,
+): CheckpointTarget {
+  if (command === "chat") {
+    return {
+      connString: checkpointPath,
+      persistent: true,
+    };
+  }
+
+  return {
+    connString: ":memory:",
+    persistent: false,
+  };
 }
 
 async function chmodIfExists(filePath: string, mode: number): Promise<void> {
@@ -422,45 +597,81 @@ function emitDebug(options: OpenWikiRunOptions, message: string): void {
 }
 
 function ensureProviderCredentials(provider: OpenWikiProvider): void {
-  const apiKeyEnvKey = getProviderApiKeyEnvKey(provider);
+  const missingEnvKey = getMissingProviderEnvKey(provider);
 
-  if (!process.env[apiKeyEnvKey]) {
-    throw new Error(
-      `${apiKeyEnvKey} is required to run OpenWiki with ${getProviderLabel(provider)}.`,
-    );
-  }
-
-  const baseUrlEnvKey = getProviderBaseUrlEnvKey(provider);
-  if (baseUrlEnvKey !== undefined && !resolveProviderBaseUrl(provider)) {
-    throw new Error(
-      `${baseUrlEnvKey} must be set to a valid http(s) URL to run OpenWiki with ${getProviderLabel(provider)}.`,
-    );
-  }
-}
-
-function ensureProviderBaseUrl(provider: OpenWikiProvider): void {
-  if (!providerRequiresBaseUrl(provider)) {
+  if (!missingEnvKey) {
     return;
   }
 
-  if (!resolveProviderBaseUrl(provider)) {
-    const baseUrlEnvKey = getProviderBaseUrlEnvKey(provider) ?? "base URL";
+  const hint = getProviderCredentialHint(provider);
 
+  throw new Error(
+    `${missingEnvKey} is required to run OpenWiki with ${getProviderLabel(provider)}.${
+      hint ? ` ${hint}` : ""
+    }`,
+  );
+}
+
+function ensureProviderBaseUrl(provider: OpenWikiProvider): void {
+  const baseUrlEnvKey = getProviderBaseUrlEnvKey(provider) ?? "base URL";
+  const baseUrl = resolveProviderBaseUrl(provider);
+
+  if (!baseUrl) {
+    if (providerRequiresBaseUrl(provider)) {
+      throw new Error(
+        `${baseUrlEnvKey} is required to run OpenWiki with ${getProviderLabel(provider)}.`,
+      );
+    }
+
+    return;
+  }
+
+  const warnings = getProviderBaseUrlWarnings(provider, baseUrl);
+  if (warnings.length > 0) {
+    throw new Error(`${baseUrlEnvKey} is invalid: ${warnings.join(", ")}.`);
+  }
+}
+
+function ensureProviderSecretKey(provider: OpenWikiProvider): void {
+  if (!providerRequiresSecretKey(provider)) {
+    return;
+  }
+
+  const secretKeyEnvKey = getProviderSecretKeyEnvKey(provider);
+
+  if (secretKeyEnvKey && !process.env[secretKeyEnvKey]) {
     throw new Error(
-      `${baseUrlEnvKey} is required to run OpenWiki with ${getProviderLabel(provider)}.`,
+      `${secretKeyEnvKey} is required to run OpenWiki with ${getProviderLabel(provider)}.`,
     );
   }
 }
 
-function resolveModelId(
+function ensureProviderRegion(provider: OpenWikiProvider): void {
+  if (!providerRequiresRegion(provider)) {
+    return;
+  }
+
+  if (!resolveProviderRegion(provider)) {
+    const regionEnvKey = getProviderRegionEnvKey(provider) ?? "region";
+
+    throw new Error(
+      `${regionEnvKey} is required to run OpenWiki with ${getProviderLabel(provider)}.`,
+    );
+  }
+}
+
+export function resolveModelId(
   options: OpenWikiRunOptions,
   provider: OpenWikiProvider,
 ): string {
-  const rawModelId =
-    options.modelId ?? getConfiguredModelId() ?? getDefaultModelId(provider);
-  if (rawModelId === null) {
+  const configuredModelId =
+    options.modelId ?? process.env[OPENWIKI_MODEL_ID_ENV_KEY];
+
+  const rawModelId = configuredModelId ?? getDefaultModelId(provider);
+
+  if (!rawModelId) {
     throw new Error(
-      `No model configured for ${getProviderLabel(provider)}. Set ${OPENWIKI_MODEL_ID_ENV_KEY} or choose one with /model.`,
+      `${OPENWIKI_MODEL_ID_ENV_KEY} is required to run OpenWiki with ${getProviderLabel(provider)}.`,
     );
   }
 
@@ -471,6 +682,8 @@ function resolveModelId(
       `Invalid model ID configured in ${OPENWIKI_MODEL_ID_ENV_KEY}.`,
     );
   }
+
+  warnOnProviderModelMismatch(options, provider, modelId);
 
   return modelId;
 }
@@ -489,18 +702,80 @@ function resolveMaxOutputTokens(): number {
     : DEFAULT_MAX_OUTPUT_TOKENS;
 }
 
-function createModel(
+// Non-fatal: if the configured model is a known model of a different provider
+// (e.g. an Anthropic model left in OPENWIKI_MODEL_ID while the provider is now
+// OpenAI), surface an actionable warning instead of letting the request fail
+// later with an opaque provider-side 400/404. The run still proceeds, since a
+// custom endpoint or gateway may legitimately serve the model.
+function warnOnProviderModelMismatch(
+  options: OpenWikiRunOptions,
+  provider: OpenWikiProvider,
+  modelId: string,
+): void {
+  if (!isModelIdForOtherProvider(modelId, provider)) {
+    return;
+  }
+
+  const otherProviders = getProvidersForKnownModelId(modelId, provider)
+    .map((otherProvider) => getProviderLabel(otherProvider))
+    .join(", ");
+  const message =
+    `Warning: model "${modelId}" is not a known ${getProviderLabel(provider)} model ` +
+    `(it belongs to ${otherProviders}). The request may fail. ` +
+    `Set ${OPENWIKI_MODEL_ID_ENV_KEY} to a ${getProviderLabel(provider)} model, or switch providers.`;
+
+  emitDebug(options, `model.mismatch provider=${provider} model=${modelId}`);
+  options.onEvent?.({ type: "text", text: message });
+  // Also emit to stderr so the warning survives on failure, where the TUI
+  // re-renders the log away and --print discards buffered streamed text.
+  process.stderr.write(`${message}\n`);
+}
+
+export function createModel(
   provider: OpenWikiProvider,
   modelId: string,
   providerRetryAttempts: number,
 ) {
   const retryOptions = { maxRetries: providerRetryAttempts };
 
+  if (provider === "gemini") {
+    return new ChatGoogle({
+      apiKey: getProviderApiKey(provider),
+      model: modelId,
+      platformType: "gai",
+      // Gemini 3.x thought-signature round-trip; see the constant's comment.
+      ...GEMINI_THOUGHT_SIGNATURE_OPTIONS,
+      ...retryOptions,
+    });
+  }
+
+  if (provider === "gemini-enterprise") {
+    const projectId = process.env[GOOGLE_CLOUD_PROJECT_ENV_KEY];
+
+    if (!projectId) {
+      throw new Error(
+        `${GOOGLE_CLOUD_PROJECT_ENV_KEY} is required for the gemini-enterprise provider.`,
+      );
+    }
+
+    // resolveProviderLocation prefers GOOGLE_CLOUD_LOCATION, else the
+    // provider's defaultLocation ("global"), so this is always a string.
+    const location =
+      resolveProviderLocation(provider) ?? DEFAULT_VERTEX_LOCATION;
+
+    return createGeminiEnterpriseModel(
+      modelId,
+      projectId,
+      location,
+      retryOptions,
+    );
+  }
+
   if (provider === "anthropic" || provider === "anthropic-compatible") {
     const baseURL = resolveProviderBaseUrl(provider);
 
     return new ChatAnthropic(modelId, {
-      apiKey: process.env[getProviderApiKeyEnvKey(provider)],
+      apiKey: getProviderApiKey(provider),
       maxTokens: resolveMaxOutputTokens(),
       ...(baseURL ? { anthropicApiUrl: baseURL } : {}),
       ...retryOptions,
@@ -538,7 +813,7 @@ function createModel(
           originator: CODEX_ORIGINATOR,
           "OpenAI-Beta": "responses=experimental",
         },
-        fetch: createCodexFetch(),
+        fetch: createCodexFetch(modelId),
       },
     });
   }
@@ -547,18 +822,37 @@ function createModel(
     const baseURL = resolveProviderBaseUrl(provider);
 
     return new ChatGoogleGenerativeAI({
-      apiKey: process.env[getProviderApiKeyEnvKey(provider)],
+      apiKey: getProviderApiKey(provider),
       ...(baseURL ? { baseUrl: baseURL } : {}),
       model: modelId,
     });
   }
 
   if (provider === "openrouter") {
+    const providerOnly = resolveOpenRouterProviderOnly();
+
     return new ChatOpenRouter({
       apiKey: process.env[OPENROUTER_API_KEY_ENV_KEY],
       baseURL: OPENROUTER_BASE_URL,
       model: modelId,
+      provider: providerOnly ? { only: providerOnly } : undefined,
       siteName: "OpenWiki",
+      ...retryOptions,
+    });
+  }
+
+  if (provider === "bedrock") {
+    const secretKeyEnvKey = getProviderSecretKeyEnvKey(provider);
+
+    return new ChatBedrockConverse({
+      credentials: {
+        accessKeyId: getProviderApiKey(provider) ?? "",
+        secretAccessKey: secretKeyEnvKey
+          ? (process.env[secretKeyEnvKey] ?? "")
+          : "",
+      },
+      model: modelId,
+      region: resolveProviderRegion(provider),
       ...retryOptions,
     });
   }
@@ -573,7 +867,7 @@ function createModel(
   // OpenAI-compatible servers reject in tool parameters.
   return new ChatOpenAICompatible(
     {
-      apiKey: process.env[getProviderApiKeyEnvKey(provider)],
+      apiKey: getProviderApiKey(provider),
       maxTokens: resolveMaxOutputTokens(),
       model: modelId,
       // A fully user-supplied compatible endpoint may 400 on the
@@ -735,43 +1029,114 @@ async function ensureFreshChatGptTokens(): Promise<void> {
   );
 }
 
+function getProviderApiKey(provider: OpenWikiProvider): string | undefined {
+  const apiKeyEnvKey = getProviderApiKeyEnvKey(provider);
+
+  return apiKeyEnvKey ? process.env[apiKeyEnvKey] : undefined;
+}
+
+// Placeholder OpenAI API key for the Vertex MaaS surface; overwritten per
+// request by the auth fetch's Authorization header (see createVertexAuthFetch).
+const VERTEX_ADC_PLACEHOLDER_KEY = "vertex-adc";
+
+// Gemini 3.x rejects multi-turn tool calls whose function-call parts lack their
+// `thoughtSignature`. LangChain's streaming aggregator (core stream.js)
+// unconditionally re-emits the message as v1 standard content blocks, which drop
+// that provider-specific signature — so the next turn 400s ("Function call is
+// missing a thought_signature"). Disabling streaming routes the call through
+// invoke()/generate, which honors outputVersion: "v0" and preserves the raw
+// Gemini content parts (signature intact) that the v0 converter round-trips
+// correctly. Both ChatGoogle surfaces (AI Studio `gemini` and enterprise Gemini)
+// must apply this in lockstep, so it lives in one place.
+const GEMINI_THOUGHT_SIGNATURE_OPTIONS = {
+  disableStreaming: true,
+  outputVersion: "v0",
+} as const;
+
 /**
- * The Codex backend rejects `system`-role input items ("System messages are not
- * allowed"); it expects system content under the `developer` role — the role
- * `@langchain/openai` already uses for genuine `SystemMessage`s on gpt-5 models.
- * DeepAgents injects its system prompt as a plain `system`-role message, so we
- * rewrite those to `developer` on the way out. Scoped to this client's
- * `configuration.fetch`, so it never touches the agent loop or streaming code.
+ * Builds the right LangChain chat model for a Gemini Enterprise (Vertex AI)
+ * model ID. Vertex Model Garden serves different model families over different
+ * API surfaces (native Gemini, Anthropic rawPredict, OpenAI-compatible MaaS),
+ * each needing a different client. Auth is uniform (ADC + project + region);
+ * only the transport differs, keyed off the model ID via resolveVertexSurface.
  */
-function createCodexFetch(): typeof fetch {
-  return async (input, init) => {
-    if (init?.body != null && typeof init.body === "string") {
-      try {
-        const payload = JSON.parse(init.body) as {
-          input?: Array<{ role?: string } | null>;
-        };
+function createGeminiEnterpriseModel(
+  modelId: string,
+  projectId: string,
+  location: string,
+  retryOptions: { maxRetries: number },
+) {
+  switch (resolveVertexSurface(modelId)) {
+    case "anthropic":
+      // No JS-native Claude-on-Vertex chat model exists; bridge via
+      // ChatAnthropic's `createClient` hook + the Anthropic Vertex SDK, which
+      // authenticates through ADC. Providing `createClient` also removes the
+      // ANTHROPIC_API_KEY requirement. The env is neutralized around the
+      // constructor so a stray ANTHROPIC_API_KEY/ANTHROPIC_AUTH_TOKEN cannot
+      // clobber the Google OAuth token (see withAnthropicAuthEnvNeutralized).
+      //
+      // dangerouslyAllowBrowser: the Anthropic SDK (base of AnthropicVertex)
+      // refuses to construct when it detects `window`/`document`/`navigator` —
+      // its browser-credential-exposure guard. OpenWiki is always a Node CLI/CI
+      // process, but the optional Mermaid validation path installs jsdom DOM
+      // globals process-wide (see src/mermaid/dom-shim.ts), which trips that
+      // guard and aborts the whole run before any docs are generated. ChatAnthropic
+      // passes `dangerouslyAllowBrowser: true` into `createClient`, but this hook
+      // ignores its argument, so the flag is set explicitly here. It is forwarded
+      // to AnthropicVertex only — never the ANTHROPIC_* auth options LangChain
+      // also passes, which would defeat withAnthropicAuthEnvNeutralized.
+      return new ChatAnthropic(stripPublisherPath(modelId), {
+        createClient: () =>
+          withAnthropicAuthEnvNeutralized(
+            () =>
+              new AnthropicVertex({
+                projectId,
+                region: location,
+                dangerouslyAllowBrowser: true,
+              }),
+          ),
+        ...retryOptions,
+      });
 
-        if (Array.isArray(payload.input)) {
-          let changed = false;
+    case "openai-maas":
+      // Partner/open-weight models (Llama, Mistral, DeepSeek, Qwen, …) are
+      // reached over Vertex's OpenAI-compatible endpoint. The bearer token is
+      // injected per request by a fetch wrapper (see createVertexAuthFetch);
+      // `apiKey` is a placeholder because that header is overwritten.
+      return new ChatOpenAI({
+        apiKey: VERTEX_ADC_PLACEHOLDER_KEY,
+        configuration: {
+          baseURL: vertexOpenAIBaseUrl(projectId, location),
+          fetch: createVertexAuthFetch(),
+        },
+        model: toVertexPublisherModel(modelId),
+        ...retryOptions,
+      });
 
-          for (const item of payload.input) {
-            if (item && item.role === "system") {
-              item.role = "developer";
-              changed = true;
-            }
-          }
-
-          if (changed) {
-            init = { ...init, body: JSON.stringify(payload) };
-          }
-        }
-      } catch {
-        // Non-JSON body: forward unchanged.
-      }
-    }
-
-    return globalThis.fetch(input, init);
-  };
+    default:
+      return new ChatGoogle({
+        // Gemini/Gemma over generateContent wants the bare model ID; normalize a
+        // fully publisher-pathed ID (publishers/google/models/gemini-…) the same
+        // way the anthropic and maas branches normalize theirs.
+        model: stripPublisherPath(modelId),
+        platformType: "gcp",
+        // Gemini 3.x thought-signature round-trip; see the constant's comment.
+        ...GEMINI_THOUGHT_SIGNATURE_OPTIONS,
+        // Force ADC + project auth. The node client resolves
+        // `apiKey ?? GOOGLE_API_KEY`, and when an API key is present it both
+        // sends the X-Goog-Api-Key header and flips to Vertex Express mode — so
+        // a stray GOOGLE_API_KEY in the environment would silently hijack this
+        // enterprise path. An empty string is treated as "no API key"
+        // (hasApiKey() checks `!== ""`), which blocks that fallback.
+        apiKey: "",
+        location,
+        // Pass the project explicitly rather than relying on ambient
+        // process.env, using the `/node` entrypoint where googleAuthOptions is
+        // typed (the default entrypoint types authOptions as `never`).
+        googleAuthOptions: { projectId },
+        ...retryOptions,
+      });
+  }
 }
 
 function parseStreamEvent(chunk: unknown): OpenWikiRunEvent | null {
@@ -1487,8 +1852,15 @@ async function readResponseBodyPreview(response: Response): Promise<string> {
 }
 
 export function sanitizeOpenRouterResponseBody(body: string): string {
+  // Redact string values whose JSON key name contains any secret-bearing term
+  // (shared source of truth with isSecretLikeKey / the MCP redactor).
+  const secretJsonKeyPattern = new RegExp(
+    `"([^"]*(?:${SECRET_KEY_PATTERN_SOURCE})[^"]*)"\\s*:\\s*"[^"]*"`,
+    "giu",
+  );
+
   return body.replace(
-    /"([^"]*(?:api[-_]?key|authorization|bearer|password|secret|token|user_id)[^"]*)"\s*:\s*"[^"]*"/giu,
+    secretJsonKeyPattern,
     (_, key: string) => `${JSON.stringify(key)}:"[REDACTED]"`,
   );
 }
@@ -1536,6 +1908,10 @@ function formatDebugValue(key: string, value: string | undefined): string {
   if (
     key === "LANGCHAIN_ENDPOINT" ||
     key === ANTHROPIC_BASE_URL_ENV_KEY ||
+    key === BASETEN_BASE_URL_ENV_KEY ||
+    key === FIREWORKS_BASE_URL_ENV_KEY ||
+    key === NVIDIA_BASE_URL_ENV_KEY ||
+    key === OPENAI_BASE_URL_ENV_KEY ||
     key === OPENAI_COMPATIBLE_BASE_URL_ENV_KEY
   ) {
     return formatUrlDebugValue(value);
@@ -1552,7 +1928,8 @@ function formatDebugValue(key: string, value: string | undefined): string {
   if (
     key === OPENWIKI_MODEL_ID_ENV_KEY ||
     key === OPENWIKI_PROVIDER_ENV_KEY ||
-    key === OPENWIKI_PROVIDER_RETRY_ATTEMPTS_ENV_KEY
+    key === OPENWIKI_PROVIDER_RETRY_ATTEMPTS_ENV_KEY ||
+    key === BEDROCK_AWS_REGION_ENV_KEY
   ) {
     return `set(value=${JSON.stringify(value)})`;
   }

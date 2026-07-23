@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { OPEN_WIKI_DIR, UPDATE_METADATA_PATH } from "../constants.js";
@@ -8,6 +8,10 @@ import {
   isExpectedSnapshotRaceError,
   isFileNotFoundError,
 } from "../fs-errors.js";
+import {
+  readOpenWikiOnboardingConfig,
+  readRepositoryWikiInstructions,
+} from "../onboarding.js";
 import type {
   OpenWikiCommand,
   OpenWikiOutputMode,
@@ -19,6 +23,7 @@ import type { Dirent } from "node:fs";
 
 const execFileAsync = promisify(execFile);
 const LOCAL_WIKI_METADATA_PATH = ".last-update.json";
+const TEMPORARY_PLAN_FILE = "_plan.md";
 
 export type OpenWikiContentSnapshot = string;
 
@@ -42,11 +47,13 @@ export async function createRunContext(
   outputMode: OpenWikiOutputMode = "repository",
 ): Promise<RunContext> {
   const lastUpdate = await readLastUpdate(cwd, outputMode);
+  const wikiGoal = await readRunWikiGoal(cwd, outputMode);
 
   if (command === "chat") {
     return {
       lastUpdate,
       gitSummary: "Not applicable for chat.",
+      wikiGoal,
     };
   }
 
@@ -55,13 +62,26 @@ export async function createRunContext(
       lastUpdate,
       gitSummary:
         "Local wiki mode: connector source evidence is provided through raw data paths and OpenWiki connector tools. Git repository diff context is not used for this run.",
+      wikiGoal,
     };
   }
 
   return {
     lastUpdate,
     gitSummary: await createGitSummary(command, cwd, lastUpdate),
+    wikiGoal,
   };
+}
+
+async function readRunWikiGoal(
+  cwd: string,
+  outputMode: OpenWikiOutputMode,
+): Promise<string | undefined> {
+  if (outputMode === "repository") {
+    return readRepositoryWikiInstructions(cwd);
+  }
+
+  return (await readOpenWikiOnboardingConfig()).wikiGoal;
 }
 
 export async function getUpdateNoopStatus(
@@ -145,6 +165,54 @@ export async function writeLastUpdateMetadata(
 }
 
 /**
+ * Persists run metadata when OpenWiki content changed since the given snapshot.
+ * Returns whether metadata was written. Used after both successful and failed
+ * runs so already-generated content stays diffable by future updates.
+ */
+export async function persistRunMetadataIfChanged(
+  command: OpenWikiCommand,
+  cwd: string,
+  modelId: string,
+  outputMode: OpenWikiOutputMode,
+  snapshotBefore: OpenWikiContentSnapshot | null,
+): Promise<boolean> {
+  if (command === "chat" || snapshotBefore === null) {
+    return false;
+  }
+
+  if (
+    snapshotBefore === (await createOpenWikiContentSnapshot(cwd, outputMode))
+  ) {
+    return false;
+  }
+
+  await writeLastUpdateMetadata(command, cwd, modelId, outputMode);
+
+  return true;
+}
+
+/**
+ * Removes the temporary planning file the agent creates during init/update runs.
+ */
+export async function removeTemporaryPlanFile(
+  cwd: string,
+  outputMode: OpenWikiOutputMode,
+): Promise<boolean> {
+  const planFile = getTemporaryPlanFilePath(cwd, outputMode);
+
+  try {
+    await rm(planFile);
+    return true;
+  } catch (error) {
+    if (isFileNotFoundError(error)) {
+      return false;
+    }
+
+    throw error;
+  }
+}
+
+/**
  * Hashes OpenWiki content, excluding run metadata, to detect real documentation changes.
  */
 export async function createOpenWikiContentSnapshot(
@@ -225,10 +293,7 @@ async function addDirectoryToSnapshot(
     const entryPath = path.join(directory, entry.name);
     const relativePath = path.join(relativeDirectory, entry.name);
 
-    if (
-      relativePath === path.basename(UPDATE_METADATA_PATH) ||
-      relativePath === LOCAL_WIKI_METADATA_PATH
-    ) {
+    if (isIgnoredSnapshotPath(relativePath)) {
       continue;
     }
 
@@ -261,6 +326,13 @@ function getWikiContentRoot(
   return outputMode === "local-wiki" ? cwd : path.join(cwd, OPEN_WIKI_DIR);
 }
 
+function getTemporaryPlanFilePath(
+  cwd: string,
+  outputMode: OpenWikiOutputMode,
+): string {
+  return path.join(getWikiContentRoot(cwd, outputMode), TEMPORARY_PLAN_FILE);
+}
+
 function getMetadataFilePath(
   cwd: string,
   outputMode: OpenWikiOutputMode,
@@ -268,6 +340,14 @@ function getMetadataFilePath(
   return outputMode === "local-wiki"
     ? path.join(cwd, LOCAL_WIKI_METADATA_PATH)
     : path.join(cwd, UPDATE_METADATA_PATH);
+}
+
+function isIgnoredSnapshotPath(relativePath: string): boolean {
+  return (
+    relativePath === path.basename(UPDATE_METADATA_PATH) ||
+    relativePath === LOCAL_WIKI_METADATA_PATH ||
+    relativePath === TEMPORARY_PLAN_FILE
+  );
 }
 
 /**

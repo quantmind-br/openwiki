@@ -39,6 +39,7 @@ export type OpenWikiRunOptions = {
   outputMode?: OpenWikiOutputMode;
   threadId?: string;
   userMessage?: string | null;
+  telemetryFile?: string;
 };
 
 export type UpdateMetadata = {
@@ -51,4 +52,5 @@ export type UpdateMetadata = {
 export type RunContext = {
   lastUpdate: UpdateMetadata | null;
   gitSummary: string;
+  wikiGoal?: string;
 };
